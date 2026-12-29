@@ -1,0 +1,9 @@
+{
+  "install": "echo 'Replace with your repo install command, e.g. npm ci or uv sync'",
+  "terminals": [
+    {
+      "name": "dev-server",
+      "command": "echo 'Optional: replace with your dev server command, e.g. npm run dev'"
+    }
+  ]
+}
