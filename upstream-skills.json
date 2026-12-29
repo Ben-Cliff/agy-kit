@@ -38,7 +38,7 @@
       "syncedCommit": "6e3d2ea56d7d446b955eaae6ac4c8eef8bf504cf",
       "syncedDate": "2026-05-28",
       "upstreamUrl": "https://github.com/cursor/plugins/blob/6e3d2ea56d7d446b955eaae6ac4c8eef8bf504cf/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md",
-      "license": "No upstream LICENSE (All rights reserved — private personal use only)",
+      "license": "MIT",
       "localPath": ".agents/skills/thermo-nuclear-code-quality-review/SKILL.md",
       "agyAdaptations": [
         "Removed Cursor-only `disable-model-invocation` frontmatter",
@@ -53,7 +53,7 @@
       "syncedCommit": "679fdaf2c180df94d99b6e3dd862460082b73af6",
       "syncedDate": "2026-05-28",
       "upstreamUrl": "https://github.com/cursor/plugins/blob/679fdaf2c180df94d99b6e3dd862460082b73af6/cursor-team-kit/skills/verify-this/SKILL.md",
-      "license": "No upstream LICENSE (All rights reserved — private personal use only)",
+      "license": "MIT",
       "localPath": ".agents/skills/verify-this/SKILL.md",
       "agyAdaptations": [
         "Replaced Cursor `control-ui`/`control-cli` with AGY built-in `browser` subagent (`/browser`) and daemon servers",
@@ -68,7 +68,7 @@
       "syncedCommit": "c49b37a2c0e7bede60a71ad7322e3f12c337a3da",
       "syncedDate": "2026-10-12",
       "upstreamUrl": "https://github.com/cursor/plugins/tree/c49b37a2c0e7bede60a71ad7322e3f12c337a3da/pstack/skills/create-verification-skill",
-      "license": "No upstream LICENSE (All rights reserved — private personal use only)",
+      "license": "MIT",
       "localPath": ".agents/skills/create-verification-skill/SKILL.md",
       "agyAdaptations": [
         "Changed generated skill path from `.cursor/skills/verify-<app>/` to `.agents/skills/verify-<app>/`",
@@ -83,7 +83,7 @@
       "syncedCommit": "6714489fa233263f00e419f6cfc4759b07c81056",
       "syncedDate": "2026-07-12",
       "upstreamUrl": "https://github.com/cursor/plugins/blob/6714489fa233263f00e419f6cfc4759b07c81056/pstack/skills/maintain-verification-skill/SKILL.md",
-      "license": "No upstream LICENSE (All rights reserved — private personal use only)",
+      "license": "MIT",
       "localPath": ".agents/skills/maintain-verification-skill/SKILL.md",
       "agyAdaptations": [
         "Targeted `.agents/skills/verify-*/` instead of `.cursor/skills/verify-*/`",

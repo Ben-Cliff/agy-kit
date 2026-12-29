@@ -10,7 +10,7 @@ description: >-
 
 # Verify This (AGY Edition)
 
-> **Upstream source:** Adapted for Google Antigravity from [`cursor/plugins`](https://github.com/cursor/plugins/blob/679fdaf2c180df94d99b6e3dd862460082b73af6/cursor-team-kit/skills/verify-this/SKILL.md) (synced @ `679fdaf`; no upstream license — private personal use only). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
+> **Upstream source:** Adapted for Google Antigravity from [`cursor/plugins`](https://github.com/cursor/plugins/blob/679fdaf2c180df94d99b6e3dd862460082b73af6/cursor-team-kit/skills/verify-this/SKILL.md) (MIT, Cursor; synced @ `679fdaf`). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
 
 Verification is not a recap. It proves or disproves a specific claim with fresh, repeatable evidence.
 

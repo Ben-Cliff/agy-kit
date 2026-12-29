@@ -17,6 +17,96 @@ A lean, composable starter kit for shipping high-quality software with **Google 
 
 ---
 
+## How It Plays Out: AI-Native SDLC
+
+```mermaid
+flowchart TD
+    Start["Incoming Work: Feature Idea, Ticket, or Bug Report"] --> Triage{"Clear, bounded bug fix or larger / ambiguous change?"}
+
+    subgraph P1["1. Scope & Spec (Pre-Code)"]
+        direction TB
+        EGM["Elephant-Goldfish Model: /egm:egm-brainstorm -> /egm:egm-draft (No-Code Spec in docs/designs/)"]
+        Goldfish["Zero-Context Goldfish Review: /egm:egm-review (5-stage adversarial critique)"]
+        HumanSpec["Human approves trade-offs & spec (or /grill-me -> /plan)"]
+        FastPrompt["3-Part Prompt Template (Objective + @Context + Verification Criteria)"]
+        EGM --> Goldfish --> HumanSpec
+    end
+
+    Triage -->|"New Feature / Architecture / Ambiguous"| EGM
+    Triage -->|"Clear Before/After Bug Fix"| FastPrompt
+
+    subgraph P2["2. Build & Execute (Native AGY + Ponytail)"]
+        direction TB
+        Sandbox["Local Workspace or AGY Remote Agent (.agents/environment.json)"]
+        Engine["Pick AGY Pattern: Single Thread · Orchestrator · /boost · /swarm · /run-workflow · /teamwork"]
+        Ponytail["Write smallest complete change (ponytail skill + AGENTS.md)"]
+        Sandbox --> Engine --> Ponytail
+    end
+
+    HumanSpec --> Sandbox
+    FastPrompt --> Sandbox
+
+    subgraph P3["3. Runtime Verification & Visual Proof"]
+        direction TB
+        FastChecks["Fast Checks: typecheck + lint + unit/regression tests"]
+        LiveVerify["Live App Proof: verify-app skill + verify-this (baseline vs treatment + /browser screenshots in walkthrough.md)"]
+        VerifyGate{"Verdict == VERIFIED & 0 console errors?"}
+        FastChecks --> LiveVerify --> VerifyGate
+    end
+
+    Ponytail --> FastChecks
+    VerifyGate -->|"NOT VERIFIED / INCONCLUSIVE"| Ponytail
+
+    subgraph P4["4. Fresh-Eyes Code Quality Audit"]
+        direction TB
+        PonyReview["ponytail-review (or /run-workflow parallel-pr-review.py)"]
+        Thermo["Diff > 150 lines or structural change? Add thermo-nuclear-code-quality-review"]
+        ReviewGate{"Verdict == Ship (0 Must-Fix / 0 Blockers)?"}
+        PonyReview --> Thermo --> ReviewGate
+    end
+
+    VerifyGate -->|"VERIFIED"| PonyReview
+    ReviewGate -->|"Issues found"| Ponytail
+
+    subgraph P5["5. Deterministic Ship Gate (autonomous-ship + PreToolUse Hook)"]
+        direction TB
+        Receipt["Write HEAD-bound .git/agy-verify-receipt.json + git push branch + gh pr create"]
+        Hook["PreToolUse Hook (.agents/scripts/merge-gate.py) independently checks HEAD SHA, diff <= 5 files & <= 250 lines, 0 sensitive paths"]
+        Lane{"Lane A Authorized & All Hook Checks Pass?"}
+        AutoMerge["Lane A: gh pr merge --squash --auto --delete-branch (waits for GitHub CI)"]
+        HumanPR["Lane B: PR stays open with walkthrough.md screenshots for fast human review & merge"]
+        Receipt --> Hook --> Lane
+        Lane -->|"Yes (Lane A)"| AutoMerge
+        Lane -->|"No / force_ask (Lane B)"| HumanPR
+    end
+
+    ReviewGate -->|"Ship"| Receipt
+
+    subgraph P6["6. Continuous Hygiene (Prevent Drift)"]
+        direction LR
+        Maint["maintain-verification-skill (weekly /automation)"]
+        SpecDrift["/egm:egm-drift-report (docs/designs/ vs live code)"]
+        UpstreamDrift["./scripts/check-upstream-drift.py (upstream skills)"]
+        Learn["/learn (persist lessons into AGENTS.md / skills)"]
+    end
+
+    AutoMerge --> P6
+    HumanPR --> P6
+```
+
+### Simulated Walkthrough: Two Real Runs
+
+| Phase | Run A: Small Bug Fix *(Lane A — Autonomous)* | Run B: New Multi-File Feature *(Lane B — Human-Reviewed)* |
+| :--- | :--- | :--- |
+| **1. Scope** | Paste bug repro into `templates/PROMPT_TEMPLATE.md` (explicitly authorizing Lane A). | Run `/egm:egm-brainstorm` → `/egm:egm-draft` → `/egm:egm-review`. Resolve Goldfish findings and approve `docs/designs/feature.md`. |
+| **2. Build** | Launch an **AGY Remote Agent** (Single thread or `/boost` if tricky) with `ponytail` active. Adds 1 failing regression test + 12-line root-cause fix. | Run **Orchestrator** (or **`/swarm`** with separate module workers + cross-model `@verifier`) following the approved spec and `ponytail`. |
+| **3. Verify** | `verify-this` captures `baseline` (bug reproduces) vs. `treatment` (bug gone, `/browser` screenshot saved to `walkthrough.md`, exit 0) → `VERIFIED`. | Run `.agents/skills/verify-<app>/` + `verify-this` across every new user flow with `/browser` screenshots embedded in `walkthrough.md`. |
+| **4. Review** | `ponytail-review` checks callers, edge cases, and test quality → `Ship`. | Run `/run-workflow Run workflows/parallel-pr-review.py` + `thermo-nuclear-code-quality-review` (catches >1k-line files, spaghetti branches, layer leaks). |
+| **5. Ship** | `autonomous-ship` writes `.git/agy-verify-receipt.json`, opens PR, and calls `gh pr merge --squash --auto`. `merge-gate.py` verifies SHA + diff bounds (`2` files, `28` lines, `0` sensitive paths) → allows auto-merge once CI is green. | `autonomous-ship` opens PR with `walkthrough.md` visual proof and stops. Even if an agent attempted `gh pr merge`, `merge-gate.py` returns `force_ask` because it is Lane B. Human reviews in ~2 min and merges. |
+| **6. Hygiene** | If the bug revealed a repo quirk, run `/learn` to record it. | Next weekly `/automation` runs `maintain-verification-skill` and `/egm:egm-drift-report` to keep the feature map and design docs synced. |
+
+---
+
 ## Choosing the Right Native AGY Agent Pattern
 
 - **Small bounded task:** Single thread (fastest, lowest quota).
@@ -72,8 +162,6 @@ Run the read-only drift checker anytime (or wire it into a monthly AGY `/automat
 ./scripts/check-upstream-drift.py --json   # machine-readable output
 ```
 
-> **Visibility note:** Keep this repository **private** while it contains skills adapted from `cursor/plugins` (which does not publish an open-source `LICENSE` file).
-
 ---
 
 ## Repository Layout
@@ -81,6 +169,8 @@ Run the read-only drift checker anytime (or wire it into a monthly AGY `/automat
 ```text
 .
 ├── AGENTS.md                           # Concise repo rules template
+├── LICENSE                             # MIT License (original files)
+├── THIRD_PARTY_LICENSES.md             # Verbatim MIT notices for adapted upstream skills
 ├── install-into-repo.sh                # Drop hooks & templates into any repo
 ├── upstream-skills.json                # Upstream source URLs, commit SHAs & licenses
 ├── scripts/
@@ -91,13 +181,13 @@ Run the read-only drift checker anytime (or wire it into a monthly AGY `/automat
 │   ├── scripts/
 │   │   └── merge-gate.py               # Deterministic git/Lane-A PR merge gate
 │   └── skills/
-│       ├── autonomous-ship/            # Lane A vs Lane B PR & merge workflow (original)
-│       ├── create-verification-skill/  # Generates verify-<app> + feature map (cursor/plugins)
-│       ├── maintain-verification-skill/# Audits & updates verify-<app> live (cursor/plugins)
+│       ├── autonomous-ship/            # Lane A vs Lane B PR & merge workflow (original, MIT)
+│       ├── create-verification-skill/  # Generates verify-<app> + feature map (pstack, MIT)
+│       ├── maintain-verification-skill/# Audits & updates verify-<app> live (pstack, MIT)
 │       ├── ponytail/                   # Smallest complete change while coding (MIT)
 │       ├── ponytail-review/            # Senior on-call code review (MIT)
-│       ├── thermo-nuclear-code-quality-review/ # Strict "code judo" audit (cursor/plugins)
-│       └── verify-this/                # Falsifiable baseline-vs-treatment proof (cursor/plugins)
+│       ├── thermo-nuclear-code-quality-review/ # Strict "code judo" audit (cursor-team-kit, MIT)
+│       └── verify-this/                # Falsifiable baseline-vs-treatment proof (cursor-team-kit, MIT)
 ├── templates/
 │   └── PROMPT_TEMPLATE.md              # 3-part one-shot AGY prompt template
 ├── tests/
@@ -107,8 +197,11 @@ Run the read-only drift checker anytime (or wire it into a monthly AGY `/automat
     └── parallel-pr-review.py           # Reusable /run-workflow script
 ```
 
-## Attributions
+## License & Attributions
 
-- `ponytail` & `ponytail-review` adapted for Antigravity from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) (MIT).
-- `create-verification-skill`, `maintain-verification-skill`, `verify-this`, and `thermo-nuclear-code-quality-review` adapted for Antigravity from [cursor/plugins](https://github.com/cursor/plugins) (no upstream license; tracked in `upstream-skills.json` for private personal use only).
+Original files in this repository are licensed under the [MIT License](./LICENSE). Adapted upstream skills retain their original MIT licenses—see [`THIRD_PARTY_LICENSES.md`](./THIRD_PARTY_LICENSES.md) and [`upstream-skills.json`](./upstream-skills.json):
+
+- `ponytail` & `ponytail-review` — adapted for Antigravity from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) (MIT, Copyright (c) 2026 DietrichGebert).
+- `create-verification-skill` & `maintain-verification-skill` — adapted for Antigravity from [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack) (MIT, Copyright (c) 2026 Lauren Tan).
+- `thermo-nuclear-code-quality-review` & `verify-this` — adapted for Antigravity from [cursor/plugins/cursor-team-kit](https://github.com/cursor/plugins/tree/main/cursor-team-kit) (MIT, Copyright (c) 2026 Cursor).
 - Design-first spec workflow integrates with [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) (Apache 2.0).
