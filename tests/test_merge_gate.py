@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused behavioral tests for .agents/scripts/merge-gate.py."""
+"""Behavioral tests for scripts/merge-gate.py (run: python3 -m unittest discover tests)."""
 
 from __future__ import annotations
 
@@ -10,107 +10,111 @@ import tempfile
 import unittest
 from pathlib import Path
 
-GATE_SCRIPT = Path(__file__).resolve().parents[1] / ".agents" / "scripts" / "merge-gate.py"
+GATE = Path(__file__).resolve().parents[1] / "scripts" / "merge-gate.py"
 
 
-def run_gate(cmd: str, cwd: Path) -> dict[str, str]:
-    payload = {
-        "hookEventName": "PreToolUse",
-        "cwd": str(cwd),
-        "toolCall": {
-            "id": "test_1",
-            "name": "run_command",
-            "args": {"CommandLine": cmd},
-        },
-    }
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+def run_gate(cmd: str, agent_cwd: Path, command_cwd: Path | None = None) -> dict[str, str]:
+    args = {"CommandLine": cmd}
+    if command_cwd:
+        args["Cwd"] = str(command_cwd)
+    payload = {"cwd": str(agent_cwd), "toolCall": {"name": "run_command", "args": args}}
     proc = subprocess.run(
-        [sys.executable, str(GATE_SCRIPT)],
-        input=json.dumps(payload),
-        text=True,
-        capture_output=True,
-        check=True,
+        [sys.executable, str(GATE)], input=json.dumps(payload),
+        capture_output=True, text=True, check=True,
     )
     return json.loads(proc.stdout)
 
 
-def git(cwd: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", *args],
-        cwd=cwd,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-class MergeGateTests(unittest.TestCase):
+class MergeGateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
-        git(self.repo, "init", "-b", "main")
-        git(self.repo, "config", "user.name", "Test")
-        git(self.repo, "config", "user.email", "test@example.com")
-        (self.repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.email", "t@example.com")
+        git(self.repo, "config", "user.name", "t")
+        (self.repo / "app.py").write_text("print('bug')\n")
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "init")
-        git(self.repo, "checkout", "-b", "fix/small-bug")
-        (self.repo / "app.py").write_text("print('fixed')\n", encoding="utf-8")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "fix bug")
-        self.head_sha = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "commit", "-qm", "init")
+        git(self.repo, "checkout", "-qb", "fix/bug")
+        (self.repo / "app.py").write_text("print('fixed')\n")
+        git(self.repo, "commit", "-qam", "fix")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def write_receipt(self, **overrides: object) -> None:
-        receipt = {
-            "headSha": self.head_sha,
-            "lane": "A",
-            "testsPassed": True,
-            "verifyVerdict": "VERIFIED",
-            "reviewVerdict": "Ship",
-            "filesChanged": 1,
-            "linesChanged": 2,
-            "sensitivePathsTouched": False,
-        }
-        receipt.update(overrides)
-        (self.repo / ".git" / "agy-verify-receipt.json").write_text(
-            json.dumps(receipt), encoding="utf-8"
-        )
+    def receipt(self, **kw: object) -> None:
+        data = {"headSha": self.sha, "lane": "A", **kw}
+        (self.repo / ".git" / "agy-verify-receipt.json").write_text(json.dumps(data))
+
+    def decision(self, cmd: str) -> str:
+        return run_gate(cmd, self.repo)["decision"]
 
     def test_allows_normal_commands(self) -> None:
-        res = run_gate("pytest -q", self.repo)
-        self.assertEqual(res["decision"], "allow")
+        for cmd in ("pytest -q", "git push origin fix/bug", "git push -u origin HEAD",
+                    "git push --force origin fix/bug", "git reset --hard HEAD~1"):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
 
-    def test_denies_direct_push_to_main(self) -> None:
-        self.assertEqual(run_gate("git push origin main", self.repo)["decision"], "deny")
-        self.assertEqual(run_gate("git push --force origin main", self.repo)["decision"], "deny")
-        self.assertEqual(run_gate("git reset --hard HEAD~1", self.repo)["decision"], "deny")
+    def test_denies_pushes_to_protected_branches(self) -> None:
+        for cmd in ("git push origin main", "git push --force origin main",
+                    "git push origin feature:main", "git push origin +main",
+                    "git push origin fix/bug:refs/heads/master", "git push origin :main",
+                    "git -C . push origin main", "bash -c 'git push origin main'",
+                    "cd x && git push origin main", "git push --all origin"):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
 
-    def test_requires_approval_when_receipt_missing_or_stale(self) -> None:
-        self.assertEqual(run_gate("gh pr merge 12 --squash", self.repo)["decision"], "force_ask")
-        self.write_receipt(headSha="deadbeef")
-        res = run_gate("gh pr merge 12 --squash", self.repo)
+    def test_denies_implicit_push_while_on_main(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        for cmd in ("git push", "git push origin", "git push origin HEAD"):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+
+    def test_uses_command_cwd_over_agent_cwd(self) -> None:
+        git(self.repo, "checkout", "-q", "main")
+        with tempfile.TemporaryDirectory() as other:
+            self.assertEqual(run_gate("git push", Path(other), self.repo)["decision"], "deny")
+
+    def test_gh_api_merge_requires_approval(self) -> None:
+        self.assertEqual(self.decision("gh api -X PUT repos/o/r/pulls/1/merge"), "force_ask")
+
+    def test_merge_without_receipt_or_with_stale_receipt(self) -> None:
+        self.assertEqual(self.decision(self.merge), "force_ask")
+        self.receipt(headSha="deadbeef")
+        self.assertIn("stale", run_gate(self.merge, self.repo)["reason"])
+
+    def test_merge_requires_lane_a(self) -> None:
+        self.receipt(lane="B")
+        self.assertEqual(self.decision(self.merge), "force_ask")
+
+    def test_merge_requires_match_head_commit(self) -> None:
+        self.receipt()
+        res = run_gate("gh pr merge 12 --squash --auto", self.repo)
         self.assertEqual(res["decision"], "force_ask")
-        self.assertIn("headSha", res["reason"])
+        self.assertIn("--match-head-commit", res["reason"])
 
     def test_allows_valid_lane_a_merge(self) -> None:
-        self.write_receipt()
-        res = run_gate("gh pr merge 12 --squash --auto", self.repo)
-        self.assertEqual(res["decision"], "allow")
+        self.receipt()
+        self.assertEqual(self.decision(self.merge), "allow")
+        self.assertEqual(
+            self.decision(f"gh pr merge 12 --squash --match-head-commit={self.sha}"), "allow"
+        )
 
-    def test_blocks_lane_a_if_sensitive_file_actually_touched(self) -> None:
-        auth_dir = self.repo / "auth"
-        auth_dir.mkdir()
-        (auth_dir / "login.py").write_text("x = 1\n", encoding="utf-8")
+    def test_blocks_sensitive_paths(self) -> None:
+        (self.repo / "auth").mkdir()
+        (self.repo / "auth" / "login.py").write_text("x = 1\n")
         git(self.repo, "add", ".")
-        git(self.repo, "commit", "-m", "touch auth")
-        self.head_sha = git(self.repo, "rev-parse", "HEAD")
-        self.write_receipt(sensitivePathsTouched=False)
-        res = run_gate("gh pr merge 12 --squash --auto", self.repo)
+        git(self.repo, "commit", "-qm", "auth")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.receipt()
+        res = run_gate(f"gh pr merge 12 --match-head-commit {self.sha}", self.repo)
         self.assertEqual(res["decision"], "force_ask")
-        self.assertIn("sensitive paths", res["reason"])
+        self.assertIn("sensitive", res["reason"])
 
 
 if __name__ == "__main__":

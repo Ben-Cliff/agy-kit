@@ -11,7 +11,7 @@ license: MIT
 
 # Ponytail Review (AGY Edition)
 
-> **Upstream source:** Adapted for Google Antigravity from [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail/blob/c11c373e058aedea849669b2c5805535ffad368c/skills/ponytail-review/SKILL.md) (MIT, synced @ `c11c373`). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
+> **Upstream source:** Adapted for Google Antigravity from [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail/blob/c11c373e058aedea849669b2c5805535ffad368c/skills/ponytail-review/SKILL.md) (MIT, synced @ `c11c373`). Drift is checked by the monthly upstream-sync `/automation` (see README).
 
 Review a change like the senior engineer who will be paged at 3 AM when it breaks.
 Order of importance: **correct, safe, holds under load, tested, fast, lean.**

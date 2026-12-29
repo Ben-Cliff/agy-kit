@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-`agy-kit` includes Google Antigravity adaptations of skills originally published under the MIT License by the authors below. Upstream commit pins and exact adaptations are tracked in [`upstream-skills.json`](./upstream-skills.json).
+`agy-kit` includes Google Antigravity adaptations of skills originally published under the MIT License by the authors below. Each adapted `SKILL.md` links to the exact upstream commit it was synced from.
 
 ---
 
