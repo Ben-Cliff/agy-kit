@@ -45,6 +45,7 @@ Single thread for small tasks, `/plan` or `/goal` for multi-step work, `/teamwor
 
 | Skill | Purpose | Origin |
 | :-- | :-- | :-- |
+| `agy-kit` | General checkpoint & router (`/agy-kit` to check & run applicable skills) | Original |
 | `ponytail` / `ponytail-review` | Smallest complete change; senior on-call review | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) |
 | `verify-this` | Falsifiable baseline-vs-treatment proof | [cursor/plugins](https://github.com/cursor/plugins/tree/main/cursor-team-kit) |
 | `create-` / `maintain-verification-skill` | Generate and maintain `verify-<app>` | [cursor/plugins pstack](https://github.com/cursor/plugins/tree/main/pstack) |
