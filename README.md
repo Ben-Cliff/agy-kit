@@ -25,13 +25,13 @@ That loads the skills, the engineering rules (`rules/AGENTS.md`) and the merge-g
 | 4. Review | `ponytail-review` on the whole diff in a fresh subagent (`thermo-nuclear-code-quality-review` for refactors or on request) | Verdict `Ship`, zero Must-fix |
 | 5. Ship | `autonomous-ship` | Lane B: PR open for a human. Lane A: pinned auto-merge (below) |
 
-**Lane A** (autonomous merge) is only for authorized, bounded bug fixes with a regression test. The agent writes `.git/agy-verify-receipt.json` (`{"headSha", "lane": "A"}`) and runs `gh pr merge --squash --auto --match-head-commit <headSha>`. The hook ([`scripts/merge-gate.py`](./scripts/merge-gate.py)) then independently:
+**Hard gates & Lane A** ([`hooks.json`](./hooks.json)):
 
-- denies pushes that would update `main`/`master` (explicit refspecs, `HEAD`/bare pushes while on main, `+main`, `:main`, `--all`, `git -C`, `sh -c`);
-- asks for human approval on `gh pr merge` unless the receipt is Lane A, matches local `HEAD` and `--match-head-commit`, and the diff is within the limits and sensitive-path list defined in that file;
-- asks for approval on merges via `gh api`.
+- **Irreversible actions (`deny`):** [`scripts/merge-gate.py`](./scripts/merge-gate.py) blocks pushes to `main`/`master` (`--all`, `--mirror`, explicit refspecs, implicit push on `main`/`master`, `git -C`, `sh -c`), `--no-verify`, destructive working-tree resets (`git reset --hard`, `git clean -f`, `git checkout --`, `git restore`, `git stash drop`/`clear`), and reading/writing secret files (`.env*` except `.env.example`/`.template`/`.sample`, `~/.ssh`, `~/.aws`, `*.pem`/`*.key`).
+- **Sensitive actions (`force_ask`):** forces human approval for editing guardrail/CI files (`hooks.json`, `merge-gate.py`, `stop-check.py`, `scripts/check.sh`, `.github/workflows/`), `git push --force` without `--force-with-lease`, `gh api` merges, and `gh pr merge` without a valid Lane A receipt (`.git/agy-verify-receipt.json` matching `HEAD` and `--match-head-commit`, within diff and sensitive-path limits).
+- **Deterministic `Stop` check:** if a repo defines `scripts/check.sh` and has uncommitted changes, [`scripts/stop-check.py`](./scripts/stop-check.py) runs it before letting the agent finish (up to 2 automatic fix retries).
 
-It parses shell text, so it's best-effort. Branch protection is what actually stops a bad push.
+Shell-text parsing is best-effort; GitHub branch protection on `main` is what actually stops a bad push.
 
 ## Picking an AGY execution mode
 

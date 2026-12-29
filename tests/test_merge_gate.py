@@ -57,10 +57,43 @@ class MergeGateTest(unittest.TestCase):
     def decision(self, cmd: str) -> str:
         return run_gate(cmd, self.repo)["decision"]
 
+    def tool_decision(self, name: str, args: dict[str, object]) -> str:
+        payload = {"cwd": str(self.repo), "toolCall": {"name": name, "args": args}}
+        proc = subprocess.run(
+            [sys.executable, str(GATE)], input=json.dumps(payload),
+            capture_output=True, text=True, check=True,
+        )
+        return json.loads(proc.stdout)["decision"]
+
     def test_allows_normal_commands(self) -> None:
         for cmd in ("pytest -q", "git push origin fix/bug", "git push -u origin HEAD",
-                    "git push --force origin fix/bug", "git reset --hard HEAD~1"):
+                    "git push --force-with-lease origin fix/bug",
+                    "git restore --staged app.py", "cat .env.example"):
             self.assertEqual(self.decision(cmd), "allow", cmd)
+
+    def test_denies_destructive_git_and_no_verify(self) -> None:
+        for cmd in ("git reset --hard HEAD~1", "git clean -fd", "git checkout -- .",
+                    "git restore app.py", "git stash drop", "git stash clear",
+                    "git commit --no-verify -m x", "git commit -n -m x",
+                    "git push --no-verify origin fix/bug"):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+
+    def test_force_asks_unleased_force_push(self) -> None:
+        self.assertEqual(self.decision("git push --force origin fix/bug"), "force_ask")
+
+    def test_denies_secret_reads_and_writes(self) -> None:
+        for cmd in ("cat .env", "head -n 5 .env.local", "cat ~/.ssh/id_rsa"):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+        for path in ("/repo/.env", "/repo/.env.production", "~/.ssh/id_ed25519", "/repo/cert.pem"):
+            self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "deny", path)
+            self.assertEqual(self.tool_decision("write_to_file", {"TargetFile": path}), "deny", path)
+        self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": "/repo/.env.example"}), "allow")
+
+    def test_force_asks_guardrail_edits(self) -> None:
+        for path in ("hooks.json", "scripts/merge-gate.py", "scripts/stop-check.py",
+                     "scripts/check.sh", ".github/workflows/ci.yml"):
+            self.assertEqual(self.tool_decision("replace_file_content", {"TargetFile": path}), "force_ask", path)
+        self.assertEqual(self.tool_decision("replace_file_content", {"TargetFile": "app.py"}), "allow")
 
     def test_denies_pushes_to_protected_branches(self) -> None:
         for cmd in ("git push origin main", "git push --force origin main",

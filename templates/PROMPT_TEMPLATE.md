@@ -19,10 +19,11 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
 - **Engineering discipline:** Follow `AGENTS.md` and apply the `ponytail` skill (smallest complete change).
 
 ## 3. Verification & Acceptance Criteria
+- Write or confirm failing acceptance tests first, then implement.
 - Use `.agents/skills/verify-<app>/` (if present) and `verify-this` to prove:
   1. **Baseline:** <exact failing behavior or missing state before the fix>
   2. **Treatment:** <exact user-visible passing state + zero console/network errors>
-  3. **Fast checks:** `<typecheck command>`, `<lint command>`, `<test command>` all exit 0.
+  3. **Checks:** `bash scripts/check.sh` (or `<typecheck && lint && test>`) exits 0.
 - For UI changes, capture before/after screenshots with `/browser` and embed them in `walkthrough.md`.
 - Finish with `autonomous-ship`.
 ```

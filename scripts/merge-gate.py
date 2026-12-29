@@ -20,6 +20,13 @@ from pathlib import Path
 MAX_LANE_A_FILES = 5
 MAX_LANE_A_LINES = 250
 PROTECTED_BRANCHES = {"main", "master"}
+GUARDRAIL_PATH_PATTERNS = (
+    r"(^|/)hooks\.json$",
+    r"(^|/)merge-gate\.py$",
+    r"(^|/)stop-check\.py$",
+    r"(^|/)scripts/check\.sh$",
+    r"^\.github/workflows/",
+)
 SENSITIVE_PATH_PATTERNS = (
     r"(^|/)auth(/|$|\.)",
     r"(^|/)security(/|$|\.)",
@@ -29,10 +36,17 @@ SENSITIVE_PATH_PATTERNS = (
     r"(^|/)schema\.",
     r"(^|/)infra(/|$)",
     r"(^|/)terraform(/|$)",
-    r"^\.github/workflows/",
-    r"(^|/)hooks\.json$",
-    r"(^|/)merge-gate\.py$",
+    *GUARDRAIL_PATH_PATTERNS,
 )
+SECRET_FILE_RE = re.compile(
+    r"(^|/)\.env(\.(?!example$|template$|sample$)[^/\s]+)?$"
+    r"|(^|/)\.(ssh|aws|gnupg)(/|$)"
+    r"|(^|/)\.config/gcloud(/|$)"
+    r"|(^|/)(id_rsa|id_ed25519)(\.pub)?$"
+    r"|\.(pem|key)$",
+    re.IGNORECASE,
+)
+SHELL_READ_CMDS = {"cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg", "source", "."}
 RECEIPT = Path(".git") / "agy-verify-receipt.json"
 
 
@@ -97,6 +111,32 @@ def push_block_reason(args: list[str], cwd: str) -> str | None:
     return None
 
 
+def destructive_git_reason(subcmd: str, args: list[str]) -> str | None:
+    if "--no-verify" in args or (subcmd == "commit" and "-n" in args):
+        return "Blocked `--no-verify` (do not bypass git hooks)."
+    if subcmd == "reset" and "--hard" in args:
+        return "Blocked `git reset --hard` (irreversible loss of uncommitted changes)."
+    if subcmd == "clean" and any(a == "--force" or (a.startswith("-") and "f" in a and not a.startswith("--")) for a in args):
+        return "Blocked `git clean -f` (irreversible deletion of untracked files)."
+    if subcmd == "stash" and args[:1] in (["drop"], ["clear"]):
+        return f"Blocked `git stash {args[0]}` (irreversible loss of stashed work)."
+    if subcmd == "checkout" and ("--" in args or "." in args):
+        return "Blocked `git checkout` discarding working-tree changes."
+    if subcmd == "restore" and "--staged" not in args:
+        return "Blocked `git restore` discarding working-tree changes (use `--staged` to only unstage)."
+    return None
+
+
+def is_secret_path(path: str) -> bool:
+    expanded = os.path.expanduser(path).replace("\\", "/")
+    return bool(SECRET_FILE_RE.search(expanded))
+
+
+def is_guardrail_path(path: str) -> bool:
+    norm = path.replace("\\", "/")
+    return any(re.search(p, norm) for p in GUARDRAIL_PATH_PATTERNS)
+
+
 def branch_diff(root: str) -> tuple[int, int, list[str]]:
     base = next(
         (b for b in ("origin/main", "origin/master", "main", "master")
@@ -153,31 +193,59 @@ def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
 
 
+def check_run_command(args: dict, cwd: str) -> None:
+    cmd = str(args.get("CommandLine") or "")
+    effective_cwd = str(args.get("Cwd") or cwd)
+
+    for tokens in segments(cmd):
+        cmd_name = os.path.basename(tokens[0]) if tokens else ""
+        if cmd_name in SHELL_READ_CMDS:
+            for tok in tokens[1:]:
+                if not tok.startswith("-") and is_secret_path(tok):
+                    emit("deny", f"Blocked reading secret file `{tok}`.")
+        sub = git_subcommand(tokens, effective_cwd)
+        if sub:
+            reason = destructive_git_reason(sub[0], sub[1])
+            if reason:
+                emit("deny", reason)
+            if sub[0] == "push":
+                reason = push_block_reason(sub[1], sub[2])
+                if reason:
+                    emit("deny", reason)
+                if ("--force" in sub[1] or "-f" in sub[1]) and "--force-with-lease" not in sub[1]:
+                    emit("force_ask", "Force-pushing without `--force-with-lease` requires human approval.")
+        gh = tokens[tokens.index("gh") :] if "gh" in tokens else []
+        if gh[:3] == ["gh", "pr", "merge"]:
+            emit(*merge_decision(gh[3:], effective_cwd))
+        if gh[:2] == ["gh", "api"] and re.search(
+            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh)
+        ):
+            emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
+    emit("allow")
+
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
     except json.JSONDecodeError:
         emit("allow")
     call = data.get("toolCall") or {}
-    if call.get("name") != "run_command":
-        emit("allow")
+    name = call.get("name")
     args = call.get("args") or {}
-    cmd = str(args.get("CommandLine") or "")
-    cwd = str(args.get("Cwd") or data.get("cwd") or os.getcwd())
+    cwd = str(data.get("cwd") or os.getcwd())
 
-    for tokens in segments(cmd):
-        sub = git_subcommand(tokens, cwd)
-        if sub and sub[0] == "push":
-            reason = push_block_reason(sub[1], sub[2])
-            if reason:
-                emit("deny", reason)
-        gh = tokens[tokens.index("gh") :] if "gh" in tokens else []
-        if gh[:3] == ["gh", "pr", "merge"]:
-            emit(*merge_decision(gh[3:], cwd))
-        if gh[:2] == ["gh", "api"] and re.search(
-            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh)
-        ):
-            emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
+    if name == "run_command":
+        check_run_command(args, cwd)
+    if name == "view_file":
+        path = str(args.get("AbsolutePath") or "")
+        if path and is_secret_path(path):
+            emit("deny", f"Blocked reading secret file `{path}`.")
+    if name in ("replace_file_content", "write_to_file"):
+        path = str(args.get("TargetFile") or "")
+        if path and is_secret_path(path):
+            emit("deny", f"Blocked writing secret file `{path}`.")
+        if path and is_guardrail_path(path):
+            emit("force_ask", f"Editing guardrail/CI file `{path}` requires human approval.")
     emit("allow")
 
 
