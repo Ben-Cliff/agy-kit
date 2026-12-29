@@ -11,7 +11,7 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
 ## 1. Objective
 <One-sentence description of the bug fix or bounded feature.>
 - **Scope boundary (do NOT touch):** <files/subsystems out of scope>
-- **Shipping lane:** <Lane B: open PR for my review | Lane A: auto-merge only if all receipt & diff bounds pass>
+- **Shipping lane:** <Lane B: open PR for my review | Lane A: you may auto-merge if every autonomous-ship Lane A condition holds>
 
 ## 2. Context
 - **Entry points & tests:** @path/to/file.ts @path/to/file.test.ts
@@ -24,5 +24,5 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
   2. **Treatment:** <exact user-visible passing state + zero console/network errors>
   3. **Fast checks:** `<typecheck command>`, `<lint command>`, `<test command>` all exit 0.
 - For UI changes, capture before/after screenshots with `/browser` and embed them in `walkthrough.md`.
-- Finish with `autonomous-ship` (`ponytail-review` + `thermo-nuclear-code-quality-review` if diff > 150 lines).
+- Finish with `autonomous-ship`.
 ```

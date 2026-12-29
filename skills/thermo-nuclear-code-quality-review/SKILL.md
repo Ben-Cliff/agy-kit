@@ -10,13 +10,13 @@ description: >-
 
 # Thermo-Nuclear Code Quality Review (AGY Edition)
 
-> **Upstream source:** Adapted for Google Antigravity from [`cursor/plugins`](https://github.com/cursor/plugins/blob/6e3d2ea56d7d446b955eaae6ac4c8eef8bf504cf/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md) (MIT, Cursor; synced @ `6e3d2ea`). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
+> **Upstream source:** Adapted for Google Antigravity from [`cursor/plugins`](https://github.com/cursor/plugins/blob/6e3d2ea56d7d446b955eaae6ac4c8eef8bf504cf/cursor-team-kit/skills/thermo-nuclear-code-quality-review/SKILL.md) (MIT, Cursor; synced @ `6e3d2ea`). Drift is checked by the monthly upstream-sync `/automation` (see README).
 
 Use this skill for an unusually strict review focused on implementation structure, maintainability, abstraction quality, and long-term codebase health.
 
 Above all, be **ambitious** about code structure. Do not merely suggest local polish. Actively hunt for **"code judo"** moves: restructurings that preserve behavior while deleting whole categories of branches, layers, or incidental complexity.
 
-> **AGY tip:** Run this against `git diff origin/main...HEAD` (or `gh pr diff`), ideally in a fresh context (such as a `/swarm` `@reviewer` worker or `/run-workflow` stage) so you do not inherit the implementer's blind spots.
+> **AGY tip:** Run this against `git diff origin/main...HEAD` (or `gh pr diff`), ideally in a fresh subagent context so you do not inherit the implementer's blind spots.
 
 ## Core Mandate
 
