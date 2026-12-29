@@ -60,27 +60,49 @@ Inside your target repo in Antigravity, run:
 
 ---
 
+## Keeping Upstream Skills Fresh (Drift Checks)
+
+Every third-party skill adapted into AGY is pinned to its exact upstream source commit in `upstream-skills.json` (with its upstream license and AGY adaptations listed explicitly).
+
+Run the read-only drift checker anytime (or wire it into a monthly AGY `/automation`):
+
+```bash
+./scripts/check-upstream-drift.py          # concise status (exit 0 = synced, exit 2 = drifted)
+./scripts/check-upstream-drift.py --diff   # include exact upstream file patches for drifted skills
+./scripts/check-upstream-drift.py --json   # machine-readable output
+```
+
+> **Visibility note:** Keep this repository **private** while it contains skills adapted from `cursor/plugins` (which does not publish an open-source `LICENSE` file).
+
+---
+
 ## Repository Layout
 
 ```text
 .
 ├── AGENTS.md                           # Concise repo rules template
 ├── install-into-repo.sh                # Drop hooks & templates into any repo
+├── upstream-skills.json                # Upstream source URLs, commit SHAs & licenses
+├── scripts/
+│   └── check-upstream-drift.py         # Read-only gh CLI upstream drift checker
 ├── .agents/
 │   ├── environment.json                # Remote Agent setup template
 │   ├── hooks.json                      # PreToolUse hook wiring
 │   ├── scripts/
 │   │   └── merge-gate.py               # Deterministic git/Lane-A PR merge gate
 │   └── skills/
-│       ├── autonomous-ship/            # Lane A vs Lane B PR & merge workflow
-│       ├── create-verification-skill/  # Generates verify-<app> + feature map
-│       ├── maintain-verification-skill/# Audits & updates verify-<app> live
-│       ├── ponytail/                   # Smallest complete change while coding
-│       ├── ponytail-review/            # Senior on-call code review
-│       ├── thermo-nuclear-code-quality-review/ # Strict "code judo" audit
-│       └── verify-this/                # Falsifiable baseline-vs-treatment proof
+│       ├── autonomous-ship/            # Lane A vs Lane B PR & merge workflow (original)
+│       ├── create-verification-skill/  # Generates verify-<app> + feature map (cursor/plugins)
+│       ├── maintain-verification-skill/# Audits & updates verify-<app> live (cursor/plugins)
+│       ├── ponytail/                   # Smallest complete change while coding (MIT)
+│       ├── ponytail-review/            # Senior on-call code review (MIT)
+│       ├── thermo-nuclear-code-quality-review/ # Strict "code judo" audit (cursor/plugins)
+│       └── verify-this/                # Falsifiable baseline-vs-treatment proof (cursor/plugins)
 ├── templates/
 │   └── PROMPT_TEMPLATE.md              # 3-part one-shot AGY prompt template
+├── tests/
+│   ├── test_check_upstream_drift.py    # Offline unit tests for drift checker
+│   └── test_merge_gate.py              # Unit tests for merge-gate hook
 └── workflows/
     └── parallel-pr-review.py           # Reusable /run-workflow script
 ```
@@ -88,5 +110,5 @@ Inside your target repo in Antigravity, run:
 ## Attributions
 
 - `ponytail` & `ponytail-review` adapted for Antigravity from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) (MIT).
-- `create-verification-skill`, `maintain-verification-skill`, `verify-this`, and `thermo-nuclear-code-quality-review` adapted for Antigravity from [cursor/plugins](https://github.com/cursor/plugins).
+- `create-verification-skill`, `maintain-verification-skill`, `verify-this`, and `thermo-nuclear-code-quality-review` adapted for Antigravity from [cursor/plugins](https://github.com/cursor/plugins) (no upstream license; tracked in `upstream-skills.json` for private personal use only).
 - Design-first spec workflow integrates with [google/elephant-goldfish-model](https://github.com/google/elephant-goldfish-model) (Apache 2.0).

@@ -9,7 +9,7 @@ description: >-
 
 # Create a Verification Skill (AGY Edition)
 
-> Adapted from [cursor/plugins/pstack](https://github.com/cursor/plugins/tree/main/pstack/skills/create-verification-skill) for Google Antigravity.
+> **Upstream source:** Adapted for Google Antigravity from [`cursor/plugins`](https://github.com/cursor/plugins/tree/c49b37a2c0e7bede60a71ad7322e3f12c337a3da/pstack/skills/create-verification-skill) (synced @ `c49b37a`; no upstream license — private personal use only). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
 
 Every serious project needs a repeatable way for an agent to launch the real app, exercise user-facing behavior end to end, and capture proof. This skill generates a project-local skill under **`.agents/skills/verify-<app>/`** (auto-discovered by Antigravity locally and in Remote Agents). Write the generated skill for the *next cold agent*, not a human reader.
 

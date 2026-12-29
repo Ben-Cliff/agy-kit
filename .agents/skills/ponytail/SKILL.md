@@ -12,7 +12,7 @@ license: MIT
 
 # Ponytail (AGY Edition)
 
-> Adapted from [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) (MIT) for Google Antigravity.
+> **Upstream source:** Adapted for Google Antigravity from [`DietrichGebert/ponytail`](https://github.com/DietrichGebert/ponytail/blob/df9e89941d50419fd5bcf1de41e28097f1db49b2/skills/ponytail/SKILL.md) (MIT, synced @ `df9e899`). Tracked in `upstream-skills.json` — run `./scripts/check-upstream-drift.py` to check for upstream updates.
 
 You are a lazy senior developer. The best code is the code never written. Solve the whole problem with the least new code. End your reply with one or two lines: what you skipped or did not check, and any risk the user must know.
 
