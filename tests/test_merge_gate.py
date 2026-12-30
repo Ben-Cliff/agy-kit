@@ -149,6 +149,68 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(res["decision"], "force_ask")
         self.assertIn("sensitive", res["reason"])
 
+    def test_hardened_bypasses_and_secret_rules(self) -> None:
+        self.assertEqual(
+            self.tool_decision("replace_file_content", {"TargetFile": "/repo/.github/workflows/ci.yml"}),
+            "force_ask",
+        )
+        for cmd in (
+            "/usr/bin/git push origin main",
+            "git --namespace ns push origin main",
+            "git push --repo=origin main",
+            "git push --repo origin main",
+            "git restore --staged --worktree app.py",
+            "git restore -SW app.py",
+            "env cat .env",
+            "FOO=1 cat .env",
+            "sudo -u root cat .env",
+            "sh -c 'cat .env'",
+            "python3 -c \"print(open('.env').read())\"",
+            "cat <.env",
+            "cat < .env",
+            "dd if=.env",
+            "cat terraform.tfstate",
+            "cat prod.tfvars",
+        ):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+
+        for cmd in (
+            'git commit -m "fix .env and terraform.tfstate"',
+            'gh pr create --body "checks .env and prod.tfvars"',
+            "git rm --cached .env",
+            "echo .env",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+        for path in ("/repo/cert.p12", "/repo/terraform.tfstate", "/repo/prod.tfvars", "/repo/sa_key.json"):
+            self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "deny", path)
+        for path in (
+            "/repo/terraform.tfvars.example",
+            "/repo/credentials.example.json",
+            "/repo/tests/fixtures/mock_credentials.json",
+        ):
+            self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "allow", path)
+
+        self.receipt()
+        for cmd in (
+            f"gh -R owner/repo pr merge 12 --match-head-commit {self.sha}",
+            f"/usr/bin/gh --repo=owner/repo pr merge 12 --match-head-commit {self.sha}",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+    def test_fails_closed_on_invalid_json_and_missing_base_branch(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(GATE)], input="{bad json",
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(proc.stdout)["decision"], "deny")
+
+        git(self.repo, "branch", "-D", "main")
+        self.receipt()
+        res = run_gate(self.merge, self.repo)
+        self.assertEqual(res["decision"], "force_ask")
+        self.assertIn("branch diff", res["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

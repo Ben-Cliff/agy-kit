@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ class StopCheckTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_stop(self, **overrides: object) -> dict[str, object]:
+    def run_stop(self, env: dict[str, str] | None = None, **overrides: object) -> dict[str, object]:
         payload = {
             "terminationReason": "NO_TOOL_CALL",
             "fullyIdle": True,
@@ -50,6 +51,7 @@ class StopCheckTest(unittest.TestCase):
             input=json.dumps(payload),
             capture_output=True,
             text=True,
+            env=env,
             check=True,
         )
         return json.loads(proc.stdout)
@@ -80,6 +82,71 @@ class StopCheckTest(unittest.TestCase):
         self.assertIn("2/2", str(res2["reason"]))
         res3 = self.run_stop(continuationActive=True)
         self.assertEqual(res3, {})
+
+    def test_caps_retries_when_artifact_dir_is_absent(self) -> None:
+        self.write_check("#!/usr/bin/env bash\nexit 1\n")
+        env = {**os.environ, "TMPDIR": self.tmp.name}
+        res1 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=False)
+        res2 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=True)
+        res3 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=True)
+        self.assertEqual(res1["decision"], "continue")
+        self.assertEqual(res2["decision"], "continue")
+        self.assertEqual(res3, {})
+
+    def test_runs_check_when_changes_are_committed_on_branch(self) -> None:
+        git(self.repo, "checkout", "-qb", "fix/committed")
+        self.write_check("#!/usr/bin/env bash\nexit 1\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "commit failing check")
+        self.assertEqual(self.run_stop()["decision"], "continue")
+
+        # Passing at HEAD records passedHead so pure Q&A turns on the same clean HEAD skip check.sh.
+        marker = Path(self.tmp.name) / ".ran"
+        self.write_check(f"#!/usr/bin/env bash\ntouch {marker}\nexit 0\n")
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-qm", "commit passing check")
+        self.assertEqual(self.run_stop(), {})
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        self.assertEqual(self.run_stop(), {})
+        self.assertFalse(marker.exists())
+
+    def test_catches_subprocess_timeout_expired(self) -> None:
+        import importlib.util
+        from io import StringIO
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("stop_check", STOP_CHECK)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.write_check("#!/usr/bin/env bash\nexit 0\n")
+        payload = json.dumps({
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "continuationActive": False,
+            "conversationId": "conv-timeout",
+            "artifactDirectoryPath": str(self.artifacts),
+            "cwd": str(self.repo),
+        })
+        real_run = subprocess.run
+
+        def fake_run(cmd: list[str], **kwargs: object) -> object:
+            if cmd[:2] == ["bash", str(mod.CHECK_SCRIPT)]:
+                raise subprocess.TimeoutExpired(cmd, 90)
+            return real_run(cmd, **kwargs)
+
+        out = StringIO()
+        with (
+            patch.object(sys, "stdin", StringIO(payload)),
+            patch.object(sys, "stdout", out),
+            patch.object(mod.subprocess, "run", side_effect=fake_run),
+        ):
+            mod.main()
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("timed out", res["reason"])
 
 
 if __name__ == "__main__":
