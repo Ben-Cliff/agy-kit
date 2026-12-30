@@ -26,7 +26,8 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | :--- | :--- |
 | **New repo or missing verification** (no `.agents/skills/verify-<app>/` for an app) | Run `create-verification-skill` (or `maintain-verification-skill` for periodic upkeep). |
 | **Big, ambiguous, or multi-file design** | Recommend `/grill-me` → `/plan` before coding. |
-| **Writing or editing code** | Load and follow `ponytail` (smallest complete change, reuse helpers, update callers & tests). |
+| **Starting a new project or picking a stack** | Load `choose-language` to pick TypeScript, Go, Rust, or Python, then load its `*-design` skill. |
+| **Writing or reviewing code** | Load `ponytail` plus the repo's language skill (`typescript-design`, `go-design`, `rust-design`, or `python-design`). |
 | **Code written, claiming it works** | Run repo checks (`scripts/check.sh` or test suite), `.agents/skills/verify-<app>/` if present, and `verify-this` for baseline-vs-treatment proof. |
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
 | **Ready to open or merge a PR** | Run `autonomous-ship` (Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
