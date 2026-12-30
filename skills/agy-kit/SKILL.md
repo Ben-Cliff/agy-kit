@@ -31,7 +31,26 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
 | **Ready to open or merge a PR** | Run `autonomous-ship` (Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
 
-## 3. Report Status
+## 3. Execution-Mode & `swarm` Decision Gate
+
+Pick the lightest execution mode that fits the work:
+
+| Mode | When to use | Rule |
+| :--- | :--- | :--- |
+| **Single thread** | 1–2 files or tight sequential edits | Forbid `swarm`. Work directly in one thread. |
+| **`invoke_subagent`** | Isolated read-only lookups, `browser` checks, or a single fresh-eyes `ponytail-review` | Forbid `swarm`. Use `research`, `browser`, or `self` (`inherit`). |
+| **`swarm`** | **3+ non-colliding workstreams** that genuinely benefit from parallel execution, shared-board handoffs (author/verifier), or `share` workspaces | Only call `swarm` when this threshold is met (or the user explicitly invokes `/swarm`). |
+
+**Model selection:**
+- **Default:** `inherit` (omit `model` on `swarm` / `invoke_subagent`).
+- **When to suggest/pin another model:** `Orchestrator` for complex multi-step planning + execution; `Neon` or `Carbon` for deep code review, architecture, or high-stakes reasoning; `Helium` for fast checks, parallel read-only lookups, or `browser` tasks.
+
+**Board & cleanup rules (`swarm`):**
+- Give each worker a public brief on the board stating what it owns and what "done" looks like.
+- Use `workspace: "share"` only for concurrent editors/builders; keep `inherit` for readers and verifiers.
+- Land or merge a worker's changes before calling `swarm(action="kill")`, and kill finished workers promptly so they do not consume the 20-worker live limit.
+
+## 4. Report Status
 
 End with a brief status summary so the user knows we are on track:
 - **Done:** gates/checks already satisfied.
