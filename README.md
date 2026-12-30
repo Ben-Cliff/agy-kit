@@ -50,6 +50,8 @@ Single thread for small tasks, `/plan` or `/goal` for multi-step work, `/teamwor
 | `verify-this` | Falsifiable baseline-vs-treatment proof | [cursor/plugins](https://github.com/cursor/plugins/tree/main/cursor-team-kit) |
 | `create-` / `maintain-verification-skill` | Generate and maintain `verify-<app>` | [cursor/plugins pstack](https://github.com/cursor/plugins/tree/main/pstack) |
 | `thermo-nuclear-code-quality-review` | Strict structural audit | [cursor/plugins](https://github.com/cursor/plugins/tree/main/cursor-team-kit) |
+| `choose-language` | Pick TypeScript, Go, Rust, or Python and route to its design skill | Original |
+| `typescript-design` / `go-design` / `rust-design` / `python-design` | Language-specific idioms and strict compiler/linter gates | Original |
 | `autonomous-ship` | Lane A / Lane B shipping | Original |
 
 ## Development
