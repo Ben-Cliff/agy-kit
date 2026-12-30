@@ -46,9 +46,16 @@ SECRET_FILE_RE = re.compile(
     r"|\.(pem|key|p12|pfx)$"
     r"|\.tfstate(\.[^/\s]+)?$"
     r"|\.tfvars(\.json)?$"
-    r"|(^|/)[^/]*(service[-_]?account|sa[-_]?key|credentials)[^/]*\.json$",
+    r"|(^|/)(?!.*(?:example|template|sample|schema|mock|fixture))[^/]*(?:service[-_]?account|sa[-_]?key|credentials)[^/]*\.json$",
     re.IGNORECASE,
 )
+SHELL_READ_CMDS = {
+    "cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg", "source", ".",
+    "base64", "cp", "dd", "mv", "tee", "strings", "xxd", "od",
+    "python", "python3", "node", "ruby", "perl", "jq", "yq", "curl", "wget",
+}
+SHELL_WRAPPERS = {"env", "command", "sudo", "nice", "nohup", "time", "xargs", "sh", "bash", "zsh", "dash"}
+WRAPPER_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-g", "-p", "-n", "--adjustment", "-I", "-L", "-P"}
 RECEIPT = Path(".git") / "agy-verify-receipt.json"
 
 
@@ -68,9 +75,10 @@ def git(cwd: str, *args: str) -> str:
 def segments(cmd: str) -> list[list[str]]:
     """Split a shell line into simple commands, flattening quotes and `sh -c`."""
     flat = cmd.replace('"', " ").replace("'", " ")
-    parts = re.split(r";|&&|\|\||\||\n|\$\(|`|\(|\)", flat)
+    parts = re.split(r";|&&|\|\||\||\n|\$\(|`", flat)
     out = []
     for part in parts:
+        part = part.replace("(", " ").replace(")", " ")
         try:
             tokens = shlex.split(part)
         except ValueError:
@@ -235,19 +243,43 @@ def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
 
 
+def unwrapped_cmd(tokens: list[str]) -> tuple[str, list[str]]:
+    i = 0
+    while i < len(tokens):
+        if re.match(r"^[A-Za-z_]\w*=.*$", tokens[i]):
+            i += 1
+            continue
+        name = os.path.basename(tokens[i])
+        if name in SHELL_WRAPPERS:
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 2 if tokens[i] in WRAPPER_VALUE_FLAGS else 1
+            continue
+        return name, tokens[i + 1 :]
+    return "", []
+
+
 def check_run_command(args: dict, cwd: str) -> None:
     cmd = str(args.get("CommandLine") or "")
     effective_cwd = str(args.get("Cwd") or cwd)
 
     for tokens in segments(cmd):
+        prev_redir = False
         for tok in tokens:
-            candidate = re.sub(r"^(?:\d+|&)?[<>]+", "", tok)
-            if is_secret_path(candidate):
-                emit("deny", f"Blocked reading secret file `{candidate}`.")
-            if "=" in candidate and not candidate.startswith("/"):
-                val = candidate.split("=", 1)[1]
-                if is_secret_path(val):
-                    emit("deny", f"Blocked reading secret file `{val}`.")
+            m = re.match(r"^(?:\d+|&)?<+(.+)$", tok)
+            target = m.group(1) if m else (tok if prev_redir else "")
+            if target and is_secret_path(target):
+                emit("deny", f"Blocked reading secret file `{target}`.")
+            prev_redir = bool(re.match(r"^(?:\d+|&)?<$", tok))
+        cmd_name, cmd_args = unwrapped_cmd(tokens)
+        if cmd_name in SHELL_READ_CMDS:
+            for tok in cmd_args:
+                if not tok.startswith("-") and is_secret_path(tok):
+                    emit("deny", f"Blocked reading secret file `{tok}`.")
+                if "=" in tok and not tok.startswith("/"):
+                    val = tok.split("=", 1)[1]
+                    if is_secret_path(val):
+                        emit("deny", f"Blocked reading secret file `{val}`.")
         sub = git_subcommand(tokens, effective_cwd)
         if sub:
             reason = destructive_git_reason(sub[0], sub[1])

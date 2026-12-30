@@ -162,15 +162,34 @@ class MergeGateTest(unittest.TestCase):
             "git restore --staged --worktree app.py",
             "git restore -SW app.py",
             "env cat .env",
+            "FOO=1 cat .env",
+            "sudo -u root cat .env",
+            "sh -c 'cat .env'",
+            "python3 -c \"print(open('.env').read())\"",
             "cat <.env",
+            "cat < .env",
+            "dd if=.env",
             "cat terraform.tfstate",
             "cat prod.tfvars",
         ):
             self.assertEqual(self.decision(cmd), "deny", cmd)
 
+        for cmd in (
+            'git commit -m "fix .env and terraform.tfstate"',
+            'gh pr create --body "checks .env and prod.tfvars"',
+            "git rm --cached .env",
+            "echo .env",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
         for path in ("/repo/cert.p12", "/repo/terraform.tfstate", "/repo/prod.tfvars", "/repo/sa_key.json"):
             self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "deny", path)
-        self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": "/repo/terraform.tfvars.example"}), "allow")
+        for path in (
+            "/repo/terraform.tfvars.example",
+            "/repo/credentials.example.json",
+            "/repo/tests/fixtures/mock_credentials.json",
+        ):
+            self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "allow", path)
 
         self.receipt()
         for cmd in (

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -35,7 +36,7 @@ class StopCheckTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def run_stop(self, **overrides: object) -> dict[str, object]:
+    def run_stop(self, env: dict[str, str] | None = None, **overrides: object) -> dict[str, object]:
         payload = {
             "terminationReason": "NO_TOOL_CALL",
             "fullyIdle": True,
@@ -50,6 +51,7 @@ class StopCheckTest(unittest.TestCase):
             input=json.dumps(payload),
             capture_output=True,
             text=True,
+            env=env,
             check=True,
         )
         return json.loads(proc.stdout)
@@ -83,24 +85,31 @@ class StopCheckTest(unittest.TestCase):
 
     def test_caps_retries_when_artifact_dir_is_absent(self) -> None:
         self.write_check("#!/usr/bin/env bash\nexit 1\n")
-        conv_id = f"conv-{Path(self.tmp.name).name}"
-        try:
-            res1 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=False)
-            res2 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=True)
-            res3 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=True)
-            self.assertEqual(res1["decision"], "continue")
-            self.assertEqual(res2["decision"], "continue")
-            self.assertEqual(res3, {})
-        finally:
-            Path(tempfile.gettempdir(), ".agy_stop_check_state.json").unlink(missing_ok=True)
+        env = {**os.environ, "TMPDIR": self.tmp.name}
+        res1 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=False)
+        res2 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=True)
+        res3 = self.run_stop(env=env, artifactDirectoryPath="", continuationActive=True)
+        self.assertEqual(res1["decision"], "continue")
+        self.assertEqual(res2["decision"], "continue")
+        self.assertEqual(res3, {})
 
     def test_runs_check_when_changes_are_committed_on_branch(self) -> None:
         git(self.repo, "checkout", "-qb", "fix/committed")
         self.write_check("#!/usr/bin/env bash\nexit 1\n")
         git(self.repo, "add", ".")
         git(self.repo, "commit", "-qm", "commit failing check")
-        res = self.run_stop()
-        self.assertEqual(res["decision"], "continue")
+        self.assertEqual(self.run_stop()["decision"], "continue")
+
+        # Passing at HEAD records passedHead so pure Q&A turns on the same clean HEAD skip check.sh.
+        marker = Path(self.tmp.name) / ".ran"
+        self.write_check(f"#!/usr/bin/env bash\ntouch {marker}\nexit 0\n")
+        git(self.repo, "add", "scripts/check.sh")
+        git(self.repo, "commit", "-qm", "commit passing check")
+        self.assertEqual(self.run_stop(), {})
+        self.assertTrue(marker.exists())
+        marker.unlink()
+        self.assertEqual(self.run_stop(), {})
+        self.assertFalse(marker.exists())
 
     def test_catches_subprocess_timeout_expired(self) -> None:
         import importlib.util
