@@ -35,7 +35,7 @@ Shell-text parsing is best-effort; GitHub branch protection on `main` is what ac
 
 ## Picking an AGY execution mode
 
-Single thread for small tasks, `/plan` or `/goal` for multi-step work, `/teamwork` for large multi-agent projects, and Remote Agents to run with your laptop closed. See the Antigravity docs for current options. This kit doesn't depend on any of them.
+Rule 5 in `rules/AGENTS.md` makes the agent apply the decision gate in the `agy-kit` skill (§3) before fanning out: single thread by default, `invoke_subagent` for read-only side work (several entries run in parallel), and `swarm` only for concurrent edits or author/verifier board handoffs after you type `/swarm`. Use `/goal` for one long task that must not stop early and `/teamwork` for large multi-agent projects.
 
 ## Hygiene (one weekly `/automation`)
 
