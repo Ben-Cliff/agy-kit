@@ -32,7 +32,29 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
 | **Ready to open or merge a PR** | Run `autonomous-ship` (Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
 
-## 3. Report Status
+## 3. Execution-Mode & `swarm` Decision Gate
+
+This section is the single source of truth for execution mode. Pick the lightest mode that fits:
+
+| Mode | When to use | Rule |
+| :--- | :--- | :--- |
+| **Single thread** | 1–2 files, tight sequential edits, or steps that depend on each other | No subagents, no `swarm`. |
+| **`invoke_subagent`** | Read-only lookups, `browser` checks, fresh-eyes reviews. Pass several entries in one call to run independent read-only tasks in parallel (e.g. `ponytail-review` + `thermo-nuclear-code-quality-review`). | No `swarm`. Workers report back once and do not talk to each other. |
+| **`swarm`** | 3+ workstreams that **edit** different files at the same time (`share` workspaces), or need ongoing board handoffs such as author → verifier loops | Only valid when the user typed `/swarm` or a swarm is already active. Otherwise recommend `/swarm` to the user and wait. |
+
+Parallel read-only work never needs `swarm`. For one long task that must not stop early, recommend `/goal`. For a large multi-agent project with its own coordinator, recommend `/teamwork`.
+
+**Model selection:**
+- **Default:** `inherit` everywhere. Do not switch tiers on your own.
+- **`invoke_subagent`:** `Model` only accepts `inherit`, `flash_lite`, `flash`, or `pro`. `browser` subagents default to `flash`. Use `pro` only if the user asks for a deeper tier.
+- **`swarm`:** pin a worker only to a name returned by `swarm(action="models")`, which depends on the user's plan. If listed, a Neon/Carbon-class model suits deep review and a Helium-class model suits fast checks. `Orchestrator` is a planner + executor pairing the user selects, not a per-worker model.
+
+**Board & cleanup rules (`swarm`):**
+- Give each worker a public brief on the board stating what it owns, which files, and what "done" looks like. Two workers never own the same file.
+- Use `workspace: "share"` only for concurrent editors; keep `inherit` for readers and verifiers.
+- Land or merge a worker's changes before `swarm(action="kill")`, and kill finished workers promptly so they do not hold the 20-worker live limit.
+
+## 4. Report Status
 
 End with a brief status summary so the user knows we are on track:
 - **Done:** gates/checks already satisfied.
