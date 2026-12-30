@@ -25,7 +25,7 @@ GUARDRAIL_PATH_PATTERNS = (
     r"(^|/)merge-gate\.py$",
     r"(^|/)stop-check\.py$",
     r"(^|/)scripts/check\.sh$",
-    r"^\.github/workflows/",
+    r"(^|/)\.github/workflows/",
 )
 SENSITIVE_PATH_PATTERNS = (
     r"(^|/)auth(/|$|\.)",
@@ -43,10 +43,12 @@ SECRET_FILE_RE = re.compile(
     r"|(^|/)\.(ssh|aws|gnupg)(/|$)"
     r"|(^|/)\.config/gcloud(/|$)"
     r"|(^|/)(id_rsa|id_ed25519)(\.pub)?$"
-    r"|\.(pem|key)$",
+    r"|\.(pem|key|p12|pfx)$"
+    r"|\.tfstate(\.[^/\s]+)?$"
+    r"|\.tfvars(\.json)?$"
+    r"|(^|/)[^/]*(service[-_]?account|sa[-_]?key|credentials)[^/]*\.json$",
     re.IGNORECASE,
 )
-SHELL_READ_CMDS = {"cat", "head", "tail", "less", "more", "sed", "awk", "grep", "rg", "source", "."}
 RECEIPT = Path(".git") / "agy-verify-receipt.json"
 
 
@@ -80,24 +82,51 @@ def segments(cmd: str) -> list[list[str]]:
 
 def git_subcommand(tokens: list[str], cwd: str) -> tuple[str, list[str], str] | None:
     """Return (subcommand, args, effective_cwd) for a `git ...` invocation."""
-    if "git" not in tokens:
+    idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) == "git"), None)
+    if idx is None:
         return None
-    rest = tokens[tokens.index("git") + 1 :]
+    rest = tokens[idx + 1 :]
     while rest and rest[0].startswith("-"):
         opt = rest.pop(0)
-        if opt in ("-C", "-c", "--git-dir", "--work-tree") and rest:
+        if opt.startswith("-C") and len(opt) > 2:
+            cwd = os.path.join(cwd, opt[2:])
+        elif opt in ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env") and rest:
             val = rest.pop(0)
             if opt == "-C":
                 cwd = os.path.join(cwd, val)
     return (rest[0], rest[1:], cwd) if rest else None
 
 
+def gh_subcommand(tokens: list[str]) -> list[str]:
+    """Return `gh` subcommand + args after stripping binary path and global flags."""
+    idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+    if idx is None:
+        return []
+    rest = tokens[idx + 1 :]
+    while rest and rest[0].startswith("-"):
+        opt = rest.pop(0)
+        if opt in ("-R", "--repo") and rest:
+            rest.pop(0)
+    return rest
+
+
 def push_block_reason(args: list[str], cwd: str) -> str | None:
-    flags = [a for a in args if a.startswith("-")]
-    positional = [a for a in args if not a.startswith("-")]
+    flags, positional, has_repo = [], [], False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg.startswith("-"):
+            flags.append(arg)
+            if arg == "--repo" or arg.startswith("--repo="):
+                has_repo = True
+            if arg in ("--repo", "-o", "--push-option", "--receive-pack", "--exec") and i + 1 < len(args):
+                i += 1
+        else:
+            positional.append(arg)
+        i += 1
     if "--all" in flags or "--mirror" in flags:
         return "Blocked `git push --all/--mirror` (may update main/master)."
-    refspecs = positional[1:]
+    refspecs = positional if has_repo else positional[1:]
     implicit = not refspecs or any(r.lstrip("+") == "HEAD" for r in refspecs)
     for ref in refspecs:
         dest = ref.lstrip("+").split(":")[-1].removeprefix("refs/heads/")
@@ -122,8 +151,11 @@ def destructive_git_reason(subcmd: str, args: list[str]) -> str | None:
         return f"Blocked `git stash {args[0]}` (irreversible loss of stashed work)."
     if subcmd == "checkout" and ("--" in args or "." in args):
         return "Blocked `git checkout` discarding working-tree changes."
-    if subcmd == "restore" and "--staged" not in args:
-        return "Blocked `git restore` discarding working-tree changes (use `--staged` to only unstage)."
+    if subcmd == "restore":
+        has_staged = any(a == "--staged" or (a.startswith("-") and not a.startswith("--") and "S" in a) for a in args)
+        has_worktree = any(a == "--worktree" or (a.startswith("-") and not a.startswith("--") and "W" in a) for a in args)
+        if has_worktree or not has_staged:
+            return "Blocked `git restore` discarding working-tree changes (use `--staged` without `--worktree` to only unstage)."
     return None
 
 
@@ -137,16 +169,22 @@ def is_guardrail_path(path: str) -> bool:
     return any(re.search(p, norm) for p in GUARDRAIL_PATH_PATTERNS)
 
 
-def branch_diff(root: str) -> tuple[int, int, list[str]]:
+def branch_diff(root: str) -> tuple[int, int, list[str]] | None:
     base = next(
         (b for b in ("origin/main", "origin/master", "main", "master")
          if git(root, "rev-parse", "--verify", "--quiet", b)),
         None,
     )
     if not base:
-        return 0, 0, []
+        return None
+    proc = subprocess.run(
+        ["git", "diff", "--numstat", f"{base}...HEAD"],
+        cwd=root, capture_output=True, text=True, check=False,
+    )
+    if proc.returncode != 0:
+        return None
     files, lines = [], 0
-    for row in git(root, "diff", "--numstat", f"{base}...HEAD").splitlines():
+    for row in proc.stdout.strip().splitlines():
         added, deleted, path = (row.split("\t") + ["", "", ""])[:3]
         files.append(path)
         lines += sum(int(n) for n in (added, deleted) if n.isdigit())
@@ -181,13 +219,17 @@ def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
         problems.append("receipt headSha does not match local HEAD (stale)")
     if pinned != receipt.get("headSha"):
         problems.append("`--match-head-commit <receipt headSha>` is required so GitHub merges exactly the verified commit")
-    files, lines, sensitive = branch_diff(root)
-    if files > MAX_LANE_A_FILES:
-        problems.append(f"{files} files changed (limit {MAX_LANE_A_FILES})")
-    if lines > MAX_LANE_A_LINES:
-        problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
-    if sensitive:
-        problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
+    diff = branch_diff(root)
+    if diff is None:
+        problems.append("cannot compute branch diff against main/master")
+    else:
+        files, lines, sensitive = diff
+        if files > MAX_LANE_A_FILES:
+            problems.append(f"{files} files changed (limit {MAX_LANE_A_FILES})")
+        if lines > MAX_LANE_A_LINES:
+            problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
+        if sensitive:
+            problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
     if problems:
         return "force_ask", "Lane A gate needs human approval: " + "; ".join(problems)
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
@@ -198,11 +240,14 @@ def check_run_command(args: dict, cwd: str) -> None:
     effective_cwd = str(args.get("Cwd") or cwd)
 
     for tokens in segments(cmd):
-        cmd_name = os.path.basename(tokens[0]) if tokens else ""
-        if cmd_name in SHELL_READ_CMDS:
-            for tok in tokens[1:]:
-                if not tok.startswith("-") and is_secret_path(tok):
-                    emit("deny", f"Blocked reading secret file `{tok}`.")
+        for tok in tokens:
+            candidate = re.sub(r"^(?:\d+|&)?[<>]+", "", tok)
+            if is_secret_path(candidate):
+                emit("deny", f"Blocked reading secret file `{candidate}`.")
+            if "=" in candidate and not candidate.startswith("/"):
+                val = candidate.split("=", 1)[1]
+                if is_secret_path(val):
+                    emit("deny", f"Blocked reading secret file `{val}`.")
         sub = git_subcommand(tokens, effective_cwd)
         if sub:
             reason = destructive_git_reason(sub[0], sub[1])
@@ -214,11 +259,11 @@ def check_run_command(args: dict, cwd: str) -> None:
                     emit("deny", reason)
                 if ("--force" in sub[1] or "-f" in sub[1]) and "--force-with-lease" not in sub[1]:
                     emit("force_ask", "Force-pushing without `--force-with-lease` requires human approval.")
-        gh = tokens[tokens.index("gh") :] if "gh" in tokens else []
-        if gh[:3] == ["gh", "pr", "merge"]:
-            emit(*merge_decision(gh[3:], effective_cwd))
-        if gh[:2] == ["gh", "api"] and re.search(
-            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh)
+        gh_args = gh_subcommand(tokens)
+        if gh_args[:2] == ["pr", "merge"]:
+            emit(*merge_decision(gh_args[2:], effective_cwd))
+        if gh_args[:1] == ["api"] and re.search(
+            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
         ):
             emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
     emit("allow")
@@ -227,8 +272,8 @@ def check_run_command(args: dict, cwd: str) -> None:
 def main() -> None:
     try:
         data = json.load(sys.stdin)
-    except json.JSONDecodeError:
-        emit("allow")
+    except json.JSONDecodeError as exc:
+        emit("deny", f"Invalid hook JSON payload: {exc}")
     call = data.get("toolCall") or {}
     name = call.get("name")
     args = call.get("args") or {}

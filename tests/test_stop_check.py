@@ -81,6 +81,64 @@ class StopCheckTest(unittest.TestCase):
         res3 = self.run_stop(continuationActive=True)
         self.assertEqual(res3, {})
 
+    def test_caps_retries_when_artifact_dir_is_absent(self) -> None:
+        self.write_check("#!/usr/bin/env bash\nexit 1\n")
+        conv_id = f"conv-{Path(self.tmp.name).name}"
+        try:
+            res1 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=False)
+            res2 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=True)
+            res3 = self.run_stop(artifactDirectoryPath="", conversationId=conv_id, continuationActive=True)
+            self.assertEqual(res1["decision"], "continue")
+            self.assertEqual(res2["decision"], "continue")
+            self.assertEqual(res3, {})
+        finally:
+            Path(tempfile.gettempdir(), ".agy_stop_check_state.json").unlink(missing_ok=True)
+
+    def test_runs_check_when_changes_are_committed_on_branch(self) -> None:
+        git(self.repo, "checkout", "-qb", "fix/committed")
+        self.write_check("#!/usr/bin/env bash\nexit 1\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "commit failing check")
+        res = self.run_stop()
+        self.assertEqual(res["decision"], "continue")
+
+    def test_catches_subprocess_timeout_expired(self) -> None:
+        import importlib.util
+        from io import StringIO
+        from unittest.mock import patch
+
+        spec = importlib.util.spec_from_file_location("stop_check", STOP_CHECK)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        self.write_check("#!/usr/bin/env bash\nexit 0\n")
+        payload = json.dumps({
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            "continuationActive": False,
+            "conversationId": "conv-timeout",
+            "artifactDirectoryPath": str(self.artifacts),
+            "cwd": str(self.repo),
+        })
+        real_run = subprocess.run
+
+        def fake_run(cmd: list[str], **kwargs: object) -> object:
+            if cmd[:2] == ["bash", str(mod.CHECK_SCRIPT)]:
+                raise subprocess.TimeoutExpired(cmd, 90)
+            return real_run(cmd, **kwargs)
+
+        out = StringIO()
+        with (
+            patch.object(sys, "stdin", StringIO(payload)),
+            patch.object(sys, "stdout", out),
+            patch.object(mod.subprocess, "run", side_effect=fake_run),
+        ):
+            mod.main()
+        res = json.loads(out.getvalue())
+        self.assertEqual(res["decision"], "continue")
+        self.assertIn("timed out", res["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()

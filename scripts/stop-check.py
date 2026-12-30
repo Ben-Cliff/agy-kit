@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 MAX_RETRIES = 2
@@ -18,15 +19,15 @@ def git(cwd: str, *args: str) -> str:
     return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
-def state_file(data: dict) -> Path | None:
+def state_file(data: dict) -> Path:
     artifact_dir = data.get("artifactDirectoryPath")
-    if not artifact_dir:
-        return None
-    return Path(str(artifact_dir)) / "scratch" / ".agy_stop_check_state.json"
+    if artifact_dir:
+        return Path(str(artifact_dir)) / "scratch" / ".agy_stop_check_state.json"
+    return Path(tempfile.gettempdir()) / ".agy_stop_check_state.json"
 
 
-def load_attempts(path: Path | None, conv_id: str, continuation: bool) -> int:
-    if not continuation or not path or not path.exists():
+def load_attempts(path: Path, conv_id: str, continuation: bool) -> int:
+    if not continuation or not path.exists():
         return 0
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
@@ -35,9 +36,7 @@ def load_attempts(path: Path | None, conv_id: str, continuation: bool) -> int:
         return 0
 
 
-def save_attempts(path: Path | None, conv_id: str, attempts: int) -> None:
-    if not path:
-        return
+def save_attempts(path: Path, conv_id: str, attempts: int) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         state = {}
@@ -53,6 +52,20 @@ def save_attempts(path: Path | None, conv_id: str, attempts: int) -> None:
         path.write_text(json.dumps(state), encoding="utf-8")
     except OSError:
         pass
+
+
+def has_changes(root: str) -> bool:
+    if git(root, "status", "--porcelain"):
+        return True
+    base = next(
+        (b for b in ("origin/main", "origin/master", "main", "master")
+         if git(root, "rev-parse", "--verify", "--quiet", b)),
+        None,
+    )
+    if not base:
+        return False
+    count = git(root, "rev-list", "--count", f"{base}..HEAD")
+    return count.isdigit() and int(count) > 0
 
 
 def main() -> None:
@@ -78,7 +91,7 @@ def main() -> None:
         return
 
     # Skip pure Q&A turns where nothing in the repo changed.
-    if not git(root, "status", "--porcelain"):
+    if not has_changes(root):
         sys.stdout.write("{}")
         return
 
@@ -91,14 +104,24 @@ def main() -> None:
         sys.stdout.write("{}")
         return
 
-    proc = subprocess.run(
-        ["bash", str(CHECK_SCRIPT)],
-        cwd=root,
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            ["bash", str(CHECK_SCRIPT)],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        attempts += 1
+        save_attempts(s_path, conv_id, attempts)
+        sys.stdout.write(json.dumps({
+            "decision": "continue",
+            "reason": f"scripts/check.sh timed out after 90s (attempt {attempts}/{MAX_RETRIES}).",
+        }))
+        return
+
     if proc.returncode == 0:
         save_attempts(s_path, conv_id, 0)
         sys.stdout.write("{}")

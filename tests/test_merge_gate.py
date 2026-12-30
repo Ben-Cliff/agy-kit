@@ -149,6 +149,49 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(res["decision"], "force_ask")
         self.assertIn("sensitive", res["reason"])
 
+    def test_hardened_bypasses_and_secret_rules(self) -> None:
+        self.assertEqual(
+            self.tool_decision("replace_file_content", {"TargetFile": "/repo/.github/workflows/ci.yml"}),
+            "force_ask",
+        )
+        for cmd in (
+            "/usr/bin/git push origin main",
+            "git --namespace ns push origin main",
+            "git push --repo=origin main",
+            "git push --repo origin main",
+            "git restore --staged --worktree app.py",
+            "git restore -SW app.py",
+            "env cat .env",
+            "cat <.env",
+            "cat terraform.tfstate",
+            "cat prod.tfvars",
+        ):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+
+        for path in ("/repo/cert.p12", "/repo/terraform.tfstate", "/repo/prod.tfvars", "/repo/sa_key.json"):
+            self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": path}), "deny", path)
+        self.assertEqual(self.tool_decision("view_file", {"AbsolutePath": "/repo/terraform.tfvars.example"}), "allow")
+
+        self.receipt()
+        for cmd in (
+            f"gh -R owner/repo pr merge 12 --match-head-commit {self.sha}",
+            f"/usr/bin/gh --repo=owner/repo pr merge 12 --match-head-commit {self.sha}",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+    def test_fails_closed_on_invalid_json_and_missing_base_branch(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(GATE)], input="{bad json",
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(proc.stdout)["decision"], "deny")
+
+        git(self.repo, "branch", "-D", "main")
+        self.receipt()
+        res = run_gate(self.merge, self.repo)
+        self.assertEqual(res["decision"], "force_ask")
+        self.assertIn("branch diff", res["reason"])
+
 
 if __name__ == "__main__":
     unittest.main()
