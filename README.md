@@ -8,7 +8,7 @@ A small Google Antigravity (AGY) plugin for shipping changes with proof: write t
 agy plugin install https://github.com/Ben-Cliff/agy-kit
 ```
 
-That loads the skills, the engineering rules (`rules/AGENTS.md`) and the merge-gate hook. Then, in each repo:
+That loads the skills, the always-on rules (`rules/AGENTS.md`, `rules/response-formatting.md`), and the merge-gate hook. Then, in each repo:
 
 1. Copy [`templates/AGENTS.md`](./templates/AGENTS.md) to the repo root and fill in its build/test/dev commands.
 2. Run `/env-setup` if you use Remote Agents.
