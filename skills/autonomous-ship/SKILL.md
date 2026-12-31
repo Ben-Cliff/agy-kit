@@ -22,7 +22,7 @@ Run the repository's fast checks (typecheck, linter, unit/integration tests) and
 1. If `.agents/skills/verify-<app>/` exists, run its `Doctor` + relevant feature journeys (using AGY's `browser` subagent for UI flows).
 2. Run **`verify-this`** for the primary fix or feature claim:
    - Confirm `baseline` vs. `treatment` evidence and obtain verdict `VERIFIED`.
-   - For UI changes, capture before/after screenshots (and recordings when available) and embed them in `walkthrough.md`.
+   - For UI changes, capture before/after screenshots (and recordings when available), embed them in `walkthrough.md`, and keep the files ready for `pr-evidence`.
 3. If verdict is `NOT VERIFIED` or `INCONCLUSIVE`, **stop**—fix the issue or report the blocker. Do not open a merge-ready PR.
 
 ## Step 3: Code Quality Review
@@ -43,10 +43,10 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 - No paths the repo's `AGENTS.md` lists as human-review-only.
 - Any linked GitHub issue does not carry a `lane-b` label (which forces Lane B).
 
-## Step 5: Open PR
+## Step 5: Open PR (with Default Evidence)
 
 1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
-2. `gh pr create` with: what changed & why (2–3 sentences), `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
+2. Build and attach PR evidence by default via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
 3. **Lane B:** if tracked on a GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge

@@ -32,7 +32,8 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | **Writing or reviewing code** | Load `ponytail` plus the repo's language skill (`typescript-design`, `go-design`, `rust-design`, or `python-design`). |
 | **Code written, claiming it works** | Run repo checks (`scripts/check.sh` or test suite), `.agents/skills/verify-<app>/` if present, and `verify-this` for baseline-vs-treatment proof. |
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
-| **Ready to open or merge a PR** | Run `autonomous-ship` (Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
+| **Adding or refreshing PR visual/data evidence** | Run `pr-evidence` (`/pr-evidence`) to attach `pr-assets` screenshots, data tables, or JSON/CLI examples to the PR body. |
+| **Ready to open or merge a PR** | Run `autonomous-ship` (includes `pr-evidence` by default; Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
 
 ## 3. Execution-Mode & `swarm` Decision Gate
 
