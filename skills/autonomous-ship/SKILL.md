@@ -41,12 +41,13 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 - `verify-this` verdict `VERIFIED` and `ponytail-review` verdict `Ship`.
 - Within the diff limits and sensitive-path list defined in `scripts/merge-gate.py` of this plugin (`MAX_LANE_A_FILES`, `MAX_LANE_A_LINES`, `SENSITIVE_PATH_PATTERNS`). That file is the single source of truth; the hook recomputes these from git and will refuse if they're exceeded.
 - No paths the repo's `AGENTS.md` lists as human-review-only.
+- Any linked GitHub issue does not carry a `lane-b` label (which forces Lane B).
 
 ## Step 5: Open PR
 
 1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
-2. `gh pr create` with: what changed & why (2–3 sentences), the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
-3. **Lane B:** stop and return the PR URL for human review. No receipt.
+2. `gh pr create` with: what changed & why (2–3 sentences), `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
+3. **Lane B:** if tracked on a GitHub Project (`github-projects`), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge
 
@@ -58,6 +59,7 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
    ```bash
    gh pr merge <pr-number> --squash --auto --delete-branch --match-head-commit <headSha>
    ```
-3. Report the PR URL, merge status, and follow-up risks in 2–3 lines.
+3. If tracked on a GitHub Project (`github-projects`), once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), confirm or set the item's `Status` to `Done`.
+4. Report the PR URL, merge status, and follow-up risks in 2–3 lines.
 
 > The hook is an early warning, not the security boundary. `main` must be protected by GitHub branch protection (PR required, force-push blocked).

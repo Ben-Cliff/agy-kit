@@ -25,6 +25,8 @@ That loads the skills, the always-on rules (`rules/AGENTS.md`, `rules/response-f
 | 4. Review | `ponytail-review` on the whole diff in a fresh subagent (`thermo-nuclear-code-quality-review` for refactors or on request) | Verdict `Ship`, zero Must-fix |
 | 5. Ship | `autonomous-ship` | Lane B: PR open for a human. Lane A: pinned auto-merge (below) |
 
+**Board sync (optional):** Tracked GitHub issues flow through `github-projects` (`To Do` at Scope → `In Progress` during Build & Prove → `In Review (PR)` on Lane B PR → `Done` once merged).
+
 **Hard gates & Lane A** ([`hooks.json`](./hooks.json)):
 
 - **Irreversible actions (`deny`):** [`scripts/merge-gate.py`](./scripts/merge-gate.py) blocks pushes to `main`/`master` (`--all`, `--mirror`, explicit refspecs, implicit push on `main`/`master`, `git -C`, `sh -c`), `--no-verify`, destructive working-tree resets (`git reset --hard`, `git clean -f`, `git checkout --`, `git restore`, `git stash drop`/`clear`), and reading/writing secret files (`.env*` except `.env.example`/`.template`/`.sample`, `~/.ssh`, `~/.aws`, `*.pem`/`*.key`).
@@ -53,6 +55,7 @@ Rule 5 in `rules/AGENTS.md` makes the agent apply the decision gate in the `agy-
 | `choose-language` | Pick TypeScript, Go, Rust, or Python and route to its design skill | Original |
 | `typescript-design` / `go-design` / `rust-design` / `python-design` | Language-specific idioms and strict compiler/linter gates | Original |
 | `autonomous-ship` | Lane A / Lane B shipping | Original |
+| `github-projects` | Sync GitHub Projects v2 (`Personal Engineering`) across the 5-gate loop | Original |
 
 ## Development
 
