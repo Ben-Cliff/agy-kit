@@ -28,7 +28,7 @@ Copy `references/release.yml` to `.github/workflows/release.yml` and customize o
 Key invariants:
 - **Triggers:** `push.tags: ["v*"]` and `workflow_dispatch` with a required `tag` string input.
 - **Gate:** `release` job has `needs: verify` so broken tags never publish a release.
-- **Least privilege:** `permissions: contents: write` at workflow level (no broader write scopes).
+- **Least privilege:** `permissions: contents: read` at workflow level and `permissions: contents: write` on the `release` job only.
 - **Idempotent & verified:** checks `gh release view "${TAG_NAME}"` before calling `gh release create "${TAG_NAME}" --title "${TAG_NAME}" --generate-notes --verify-tag` with `fetch-depth: 0` and `GH_TOKEN: ${{ github.token }}`.
 
 > Note: In `agy-kit` repos, `hooks.json` marks `.github/workflows/` edits as `force_ask`, so human approval is expected when writing workflow files.
@@ -41,9 +41,8 @@ Prepend the badge block from `references/readme-badges.md` directly below the `#
 
 ## 4. Repo SDLC Baseline Checklist
 
-Apply and verify the checklist in `references/sdlc-checklist.md`:
-1. **Branch protection on `main`:** Require pull requests before merging and block force pushes (and require CI status checks if `ci.yml` exists).
-2. **PR-required merges:** Never push directly to `main`; use feature branches and PRs (`autonomous-ship`).
-3. **Issue linking:** Include `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) in PR bodies so GitHub closes tracked issues on merge.
-4. **`lane-b` label convention:** Ensure the `lane-b` label exists (`gh label create lane-b --color D93F0B --description "Requires human PR review" || true`) for issues that must not auto-merge in Lane A.
-5. **Optional PR template:** If the repo has no `.github/pull_request_template.md`, offer or copy `references/pull_request_template.md`.
+Apply and verify `references/sdlc-checklist.md` (`main` branch protection, PR-required merges, `Closes #<n>` issue linking, `lane-b` label, and optional `.github/pull_request_template.md` from `references/pull_request_template.md`):
+- Ensure the `lane-b` label exists without swallowing auth/repo errors:
+  ```bash
+  gh label create lane-b --color D93F0B --description "Requires human PR review" --force
+  ```
