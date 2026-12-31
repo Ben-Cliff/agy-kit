@@ -23,7 +23,7 @@ That loads the skills, the always-on rules (`rules/AGENTS.md`, `rules/response-f
 | 2. Build | `ponytail` | Smallest complete diff, callers and tests updated |
 | 3. Prove | Fast checks + `verify-<app>` + `verify-this` (browser subagent, screenshots in `walkthrough.md`) | Verdict `VERIFIED` |
 | 4. Review | `ponytail-review` on the whole diff in a fresh subagent (`thermo-nuclear-code-quality-review` for refactors or on request) | Verdict `Ship`, zero Must-fix |
-| 5. Ship | `autonomous-ship` | Lane B: PR open for a human. Lane A: pinned auto-merge (below) |
+| 5. Ship | `autonomous-ship` + `pr-evidence` | Lane B: PR open with visual/data/JSON evidence. Lane A: pinned auto-merge (below) |
 
 **Board sync (optional):** Tracked GitHub issues flow through `github-projects` (`To Do` at Scope → `In Progress` during Build & Prove → `In Review (PR)` on Lane B PR → `Done` once merged).
 
@@ -55,6 +55,7 @@ Rule 5 in `rules/AGENTS.md` makes the agent apply the decision gate in the `agy-
 | `choose-language` | Pick TypeScript, Go, Rust, or Python and route to its design skill | Original |
 | `typescript-design` / `go-design` / `rust-design` / `python-design` | Language-specific idioms and strict compiler/linter gates | Original |
 | `autonomous-ship` | Lane A / Lane B shipping | Original |
+| `pr-evidence` | Default PR evidence: `pr-assets` screenshots, data tables, JSON/CLI examples (`/pr-evidence`) | Original |
 | `github-projects` | Sync GitHub Projects v2 (`Personal Engineering`) across the 5-gate loop | Original |
 
 ## Development
