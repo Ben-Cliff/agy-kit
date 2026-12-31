@@ -16,7 +16,7 @@ Inspect the current workspace and conversation state, pick **only** the skills t
 Check quickly without making speculative edits:
 - **Repo setup:** Does `AGENTS.md` or `.agents/skills/verify-<app>/` exist? Is `scripts/check.sh` present?
 - **Git state:** `git status --short` and `git branch --show-current` (are we on `main`/`master` or a feature branch? Are there uncommitted changes or a diff against `origin/main`?).
-- **Board state (if applicable):** Does this branch or task track a GitHub issue on a Project board (`github-projects`), and does its `Status` match the current gate?
+- **Board state (if applicable):** Does this branch or task track a GitHub issue on a Project board (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), and does its `Status` match the current gate?
 - **Task stage:** Scoping/designing, actively coding, finished coding/verifying, pre-PR review, or ready to ship.
 
 ## 2. Select & Run Applicable Skills

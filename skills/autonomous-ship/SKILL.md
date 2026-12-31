@@ -47,7 +47,7 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 
 1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
 2. `gh pr create` with: what changed & why (2–3 sentences), `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
-3. **Lane B:** if tracked on a GitHub Project (`github-projects`), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
+3. **Lane B:** if tracked on a GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge
 

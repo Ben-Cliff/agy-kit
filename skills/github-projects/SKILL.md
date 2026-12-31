@@ -36,29 +36,35 @@ Built-in workflows also enable `Auto-add sub-issues to project` and `Auto-close 
 
 ## Playbooks
 
-Always inspect GraphQL responses for `"errors"` (HTTP 200 can still carry GraphQL errors).
-
-### 1. List Board Items (Filter Optional)
+Define this GraphQL helper once per shell call so HTTP errors and HTTP 200 GraphQL `"errors"` both fail loudly:
 
 ```bash
-jq -nc '{query: "query { user(login: \"Ben-Cliff\") { projectV2(number: 2) { items(first: 50) { nodes { id fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } content { __typename ... on Issue { number title state url repository { nameWithOwner } labels(first: 10) { nodes { name } } } ... on PullRequest { number title state url repository { nameWithOwner } } ... on DraftIssue { title } } } } } } }"}' \
-  | curl -sS --fail-with-body -X POST https://api.github.com/graphql \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Content-Type: application/json" -d @- \
-  | jq '.data.user.projectV2.items.nodes[] | {id, status: .fieldValueByName.name, repo: .content.repository.nameWithOwner, number: .content.number, state: .content.state, title: .content.title, labels: [.content.labels.nodes[]?.name], url: .content.url}'
+gql() {
+  (set -o pipefail
+   curl -sS --fail-with-body -X POST https://api.github.com/graphql \
+     -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
+     -H "Content-Type: application/json" -d @- \
+   | jq -e 'if .errors then ("GraphQL errors: " + (.errors | tojson) + "\n" | halt_error(1)) elif .data == null then ((. | tojson) + "\n" | halt_error(1)) else . end')
+}
 ```
 
-Add `| select(.status == "To Do")` or `| select(.repo == "Ben-Cliff/<repo>")` to narrow to one column or repository.
+### 1. List Recent Board Items (Filter Optional)
 
-### 2. Look Up Issue or PR (`contentId` + `itemId`)
+Fetches the last 100 items so accumulated `Done` history does not hide new `To Do` work (`hasPreviousPage: true` means >100 items exist).
+
+```bash
+jq -nc '{query: "query { user(login: \"Ben-Cliff\") { projectV2(number: 2) { items(last: 100) { totalCount pageInfo { hasPreviousPage } nodes { id fieldValueByName(name: \"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } content { __typename ... on Issue { number title state url repository { nameWithOwner } labels(first: 10) { nodes { name } } } ... on PullRequest { number title state url repository { nameWithOwner } } ... on DraftIssue { title } } } } } } }"}' \
+  | gql \
+  | jq -e '(.data.user.projectV2 // ("Project not found\n" | halt_error(1))).items | {totalCount, hasPreviousPage: .pageInfo.hasPreviousPage, items: [.nodes[] | {id, type: .content.__typename, status: .fieldValueByName.name, repo: .content.repository.nameWithOwner, number: .content.number, state: .content.state, title: .content.title, labels: [.content.labels.nodes[]?.name], url: .content.url}]}'
+```
+
+### 2. Look Up Issue or PR (`contentId`, `labels`, `itemId`)
 
 ```bash
 jq -nc --arg owner "Ben-Cliff" --arg repo "<repo>" --argjson num <number> \
-  '{query: "query($owner:String!, $repo:String!, $num:Int!) { repository(owner:$owner, name:$repo) { issueOrPullRequest(number:$num) { ... on Issue { id projectItems(first:10) { nodes { id project { number } fieldValueByName(name:\"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } ... on PullRequest { id projectItems(first:10) { nodes { id project { number } fieldValueByName(name:\"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }", variables: {owner: $owner, repo: $repo, num: $num}}' \
-  | curl -sS --fail-with-body -X POST https://api.github.com/graphql \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Content-Type: application/json" -d @- \
-  | jq '{contentId: .data.repository.issueOrPullRequest.id, item: ([.data.repository.issueOrPullRequest.projectItems.nodes[] | select(.project.number == 2)] | first)}'
+  '{query: "query($owner:String!, $repo:String!, $num:Int!) { repository(owner:$owner, name:$repo) { issueOrPullRequest(number:$num) { ... on Issue { id labels(first:10) { nodes { name } } projectItems(first:10) { nodes { id project { number } fieldValueByName(name:\"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } ... on PullRequest { id labels(first:10) { nodes { name } } projectItems(first:10) { nodes { id project { number } fieldValueByName(name:\"Status\") { ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } } }", variables: {owner: $owner, repo: $repo, num: $num}}' \
+  | gql \
+  | jq -e '(.data.repository.issueOrPullRequest // ("Issue/PR not found\n" | halt_error(1))) | {contentId: .id, labels: [.labels.nodes[]?.name], item: ([.projectItems.nodes[] | select(.project.number == 2)] | first)}'
 ```
 
 ### 3. Add Item to Project 2 (Idempotent)
@@ -66,9 +72,7 @@ jq -nc --arg owner "Ben-Cliff" --arg repo "<repo>" --argjson num <number> \
 ```bash
 jq -nc --arg projectId "PVT_kwHOAVZAIM4BxrWS" --arg contentId "<contentId>" \
   '{query: "mutation($projectId:ID!, $contentId:ID!) { addProjectV2ItemById(input:{projectId:$projectId, contentId:$contentId}) { item { id } } }", variables: {projectId: $projectId, contentId: $contentId}}' \
-  | curl -sS --fail-with-body -X POST https://api.github.com/graphql \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Content-Type: application/json" -d @- | jq .
+  | gql | jq .
 ```
 
 ### 4. Move `Status` Column
@@ -79,39 +83,44 @@ Substitute `<optionId>`: `f75ad846` (`To Do`), `47fc9ee4` (`In Progress`), `09b6
 jq -nc --arg projectId "PVT_kwHOAVZAIM4BxrWS" --arg itemId "<itemId>" \
   --arg fieldId "PVTSSF_lAHOAVZAIM4BxrWSzhviZgI" --arg optionId "<optionId>" \
   '{query: "mutation($projectId:ID!, $itemId:ID!, $fieldId:ID!, $optionId:String!) { updateProjectV2ItemFieldValue(input:{projectId:$projectId, itemId:$itemId, fieldId:$fieldId, value:{singleSelectOptionId:$optionId}}) { projectV2Item { id } } }", variables: {projectId: $projectId, itemId: $itemId, fieldId: $fieldId, optionId: $optionId}}' \
-  | curl -sS --fail-with-body -X POST https://api.github.com/graphql \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Content-Type: application/json" -d @- | jq .
+  | gql | jq .
 ```
 
-### 5. Create a Board-Ready Issue
+### 5. Create a Board-Ready Issue (and Link Sub-Issues)
 
 Follow the repo's issue shape (`## Problem`, `## Smallest Fix`, `## Acceptance Criteria`) and labels (`bug`/`enhancement`/`documentation`, `lane-b` when human review is required, `priority:high|normal|low`, `repo:<repo>`).
 
-- **Current repo:** create with `gh issue create ...`, look up `contentId` via Playbook 2, then run Playbook 3.
-- **Cross-repo (when `gh` lacks repo access):**
+- **Current repo:** create with `gh issue create ...` (and link same-repo sub-issues with `gh issue edit <epic> --add-sub-issue <child>`), look up `contentId` via Playbook 2, then run Playbook 3.
+- **Cross-repo (when `gh` lacks repo access):** feed line 1 as title and remaining lines as Markdown body via heredoc so multiline text renders cleanly and `merge-gate.py` does not flag filenames like `.env` inside issue prose:
 
 ```bash
-jq -nc --arg title "[<repo>] <summary>" \
-  --arg body "## Problem\n...\n\n## Smallest Fix\n...\n\n## Acceptance Criteria\n- ...\n" \
-  --argjson labels '["enhancement","lane-b","priority:normal","repo:<repo>"]' \
-  '{title: $title, body: $body, labels: $labels}' \
-  | curl -sS --fail-with-body -X POST "https://api.github.com/repos/Ben-Cliff/<repo>/issues" \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Accept: application/vnd.github+json" -d @- \
-  | jq '{number, url: .html_url, contentId: .node_id}'
+(
+  set -o pipefail
+  jq -Rsc --argjson labels '["enhancement","lane-b","priority:normal","repo:<repo>"]' \
+    'split("\n") | {title: .[0], body: (.[1:] | join("\n")), labels: $labels}' <<'EOF' \
+    | curl -sS --fail-with-body -X POST "https://api.github.com/repos/Ben-Cliff/<repo>/issues" \
+        -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
+        -H "Accept: application/vnd.github+json" -d @- \
+    | jq -e 'if .id then {number, url: .html_url, contentId: .node_id} else (((. | tojson) + "\n") | halt_error(1)) end'
+[<repo>] <summary>
+## Problem
+...
+
+## Smallest Fix
+...
+
+## Acceptance Criteria
+- ...
+EOF
+)
 ```
 
-Then pass `contentId` to Playbook 3. For native sub-issues, link with `gh issue edit <epic> --add-sub-issue <child>` (Project 2 auto-adds sub-issues).
+Then pass `contentId` to Playbook 3. For cross-repo sub-issues (Project 2 auto-adds sub-issues), call GraphQL `addSubIssue(input:{issueId:$epicId, subIssueId:$childId}) { issue { id } }` via `gql`.
 
-### 6. Discover Another Project's IDs
-
-If targeting a different project number or owner, query its IDs first:
+### 6. Discover Another Project's IDs (User or Organization)
 
 ```bash
 jq -nc --arg login "<owner>" --argjson num <project_number> \
-  '{query: "query($login:String!, $num:Int!) { user(login:$login) { projectV2(number:$num) { id title fields(first:20) { nodes { ... on ProjectV2SingleSelectField { id name options { id name } } } } } } }", variables: {login: $login, num: $num}}' \
-  | curl -sS --fail-with-body -X POST https://api.github.com/graphql \
-    -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" \
-    -H "Content-Type: application/json" -d @- | jq .
+  '{query: "query($login:String!, $num:Int!) { repositoryOwner(login:$login) { ... on ProjectV2Owner { projectV2(number:$num) { id title fields(first:20) { nodes { ... on ProjectV2SingleSelectField { id name options { id name } } } } } } } }", variables: {login: $login, num: $num}}' \
+  | gql | jq -e '(.data.repositoryOwner.projectV2 // ("Project not found\n" | halt_error(1))) | {id, title, fields: [.fields.nodes[] | select(.id != null)]}'
 ```
