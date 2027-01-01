@@ -445,6 +445,49 @@ class SkillFrontmatterTest(unittest.TestCase):
         )
         self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
 
+    def test_wif_pool_and_provider_display_name_within_32_chars(self) -> None:
+        resource_re = re.compile(
+            r'^\s*resource\s+"(google_iam_workload_identity_pool(?:_provider)?)"\s+"([^"]+)"\s*\{',
+        )
+        display_name_re = re.compile(r'^\s*display_name\s*=\s*"([^"]*)"', re.MULTILINE)
+        checked_blocks = 0
+        for md_path in sorted(SKILLS.rglob("*.md")):
+            text = md_path.read_text(encoding="utf-8")
+            for raw_block in FENCED_BLOCK_RE.findall(text):
+                lines = raw_block.splitlines()[1:]
+                if lines and lines[-1].strip().startswith("```"):
+                    lines = lines[:-1]
+                i = 0
+                while i < len(lines):
+                    match = resource_re.match(lines[i])
+                    if not match:
+                        i += 1
+                        continue
+                    res_type, res_name = match.group(1), match.group(2)
+                    depth = lines[i].count("{") - lines[i].count("}")
+                    block_lines = [lines[i]]
+                    j = i + 1
+                    while j < len(lines) and depth > 0:
+                        block_lines.append(lines[j])
+                        depth += lines[j].count("{") - lines[j].count("}")
+                        j += 1
+                    snippet = "\n".join(block_lines)
+                    for dn_match in display_name_re.finditer(snippet):
+                        checked_blocks += 1
+                        display_name = dn_match.group(1)
+                        with self.subTest(
+                            source=str(md_path.relative_to(ROOT)),
+                            resource=f"{res_type}.{res_name}",
+                            display_name=display_name,
+                        ):
+                            self.assertLessEqual(
+                                len(display_name),
+                                32,
+                                f"{res_type}.{res_name} display_name {display_name!r} is {len(display_name)} chars (> 32)",
+                            )
+                    i = j
+        self.assertGreater(checked_blocks, 0, "expected at least one WIF pool/provider display_name in skills/**/*.md")
+
 
 if __name__ == "__main__":
     unittest.main()

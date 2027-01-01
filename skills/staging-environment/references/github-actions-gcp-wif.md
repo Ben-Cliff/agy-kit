@@ -181,6 +181,8 @@ jobs:
 
 > **Critical GCP IAM Rule:** Never place the staging OIDC provider inside the production `google_iam_workload_identity_pool`. Pool-level `principalSet://.../attribute.repository/<repo>` bindings on the production deployer SA trust **any** provider in that pool, which would allow a staging-authenticated feature branch to impersonate the production deployer SA. Always create a separate `github-actions-staging-pool` (€0).
 
+- **32-char `display_name` limit:** GCP IAM rejects `display_name` values longer than 32 characters on both `google_iam_workload_identity_pool` and `google_iam_workload_identity_pool_provider`. Keep pool/provider display names `<= 32` chars.
+
 ### Bootstrap (`infra/bootstrap/main.tf`)
 
 ```hcl
@@ -200,7 +202,7 @@ resource "google_iam_workload_identity_pool_provider" "github_staging" {
   project                            = var.project_id
   workload_identity_pool_id          = google_iam_workload_identity_pool.github_staging.workload_identity_pool_id
   workload_identity_pool_provider_id = "github-oidc-staging"
-  display_name                       = "GitHub OIDC (staging environment)"
+  display_name                       = "GitHub OIDC (staging)"
 
   attribute_mapping = {
     "google.subject"        = "assertion.sub"
