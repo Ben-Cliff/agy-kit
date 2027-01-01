@@ -108,6 +108,43 @@ class SkillFrontmatterTest(unittest.TestCase):
                 with self.subTest(file=str(path.relative_to(ROOT)), phrase=phrase):
                     self.assertNotIn(phrase, content)
 
+    def test_no_env_context_in_workflow_concurrency_blocks(self) -> None:
+        concurrency_re = re.compile(r"^([ \t]*)concurrency:[ \t]*(.*)$")
+        env_ctx_re = re.compile(r"\$\{\{\s*env\.")
+        for md_path in sorted(SKILLS.rglob("*.md")):
+            text = md_path.read_text(encoding="utf-8")
+            for block_idx, raw_block in enumerate(FENCED_BLOCK_RE.findall(text)):
+                lines = raw_block.splitlines()[1:]
+                if lines and lines[-1].strip().startswith("```"):
+                    lines = lines[:-1]
+                i = 0
+                while i < len(lines):
+                    match = concurrency_re.match(lines[i])
+                    if not match:
+                        i += 1
+                        continue
+                    base_indent = len(match.group(1).expandtabs(2))
+                    block_lines = [lines[i]]
+                    j = i + 1
+                    while j < len(lines):
+                        nxt = lines[j]
+                        if not nxt.strip():
+                            block_lines.append(nxt)
+                            j += 1
+                            continue
+                        nxt_indent = len(nxt[: len(nxt) - len(nxt.lstrip(" \t"))].expandtabs(2))
+                        if nxt_indent <= base_indent:
+                            break
+                        block_lines.append(nxt)
+                        j += 1
+                    snippet = "\n".join(block_lines)
+                    with self.subTest(source=str(md_path.relative_to(ROOT)), block=block_idx, line=lines[i]):
+                        self.assertIsNone(
+                            env_ctx_re.search(snippet),
+                            f"concurrency block must not reference ${{{{ env.* }}}}: {snippet}",
+                        )
+                    i = j
+
 
 if __name__ == "__main__":
     unittest.main()
