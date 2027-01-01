@@ -38,6 +38,7 @@ Do **not** use for vague claims like *"the code is cleaner"*. Convert it into a 
 - **API / Service behavior:** Capture local HTTP/RPC request and response diffs plus DB/file side effects.
 - **Code / Logic behavior:** Focused regression test or minimal standalone repro script that fails on baseline and passes on treatment.
 - **Performance / Memory:** Same-machine baseline vs. treatment timings, profiles, or heap snapshots.
+- **ADK Agent Eval:** When verifying agent prompt, tool, or model changes in a repo containing `*.evalset.json` / `adk eval` fixtures, run the repo's offline eval contract tests (and `adk eval` against isolated fixture stores when model credentials are available) and save raw stdout/verdict artifacts.
 
 ## Artifact Layout
 

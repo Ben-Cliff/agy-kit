@@ -505,6 +505,16 @@ class SkillFrontmatterTest(unittest.TestCase):
             r"gcloud artifacts docker tags add\b[\s\S]*?--project=\"\$\{GCP_PROJECT_ID\}\"",
         )
 
+    def test_adk_eval_gate_documented_in_verify_this_and_autonomous_ship(self) -> None:
+        for skill in ("verify-this", "autonomous-ship"):
+            text = (SKILLS / skill / "SKILL.md").read_text(encoding="utf-8")
+            with self.subTest(skill=skill):
+                self.assertLessEqual(len(text.splitlines()), MAX_SKILL_LINES)
+                self.assertIn("adk eval", text)
+                self.assertIn("*.evalset.json", text)
+                self.assertRegex(text, r"(?i)offline")
+                self.assertRegex(text, r"(?i)isolated fixture")
+
 
 if __name__ == "__main__":
     unittest.main()

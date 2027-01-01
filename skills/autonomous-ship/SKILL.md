@@ -17,6 +17,8 @@ Ship high-confidence changes with proof—never merge on vibes.
 
 Run the repository's fast checks (typecheck, linter, unit/integration tests) and confirm exit code `0`. Never skip failing checks or bypass pre-commit hooks.
 
+- **ADK eval gate (conditional):** If the repo contains an ADK eval suite (`*.evalset.json`), run its offline eval harness tests (and live `adk eval` against isolated fixtures when configured) and require exit code `0` before proceeding to Step 2.
+
 ## Step 2: Live Verification & Visual Proof
 
 1. If `.agents/skills/verify-<app>/` exists, run its `Doctor` + relevant feature journeys (using AGY's `browser` subagent for UI flows).
