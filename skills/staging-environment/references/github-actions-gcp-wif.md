@@ -9,7 +9,7 @@ Copy-ready patterns for **Tier 2 (`<app>-staging` in the same GCP project)** wit
 - **Feature branch (`workflow_dispatch`):** Runs `deploy-staging` + smoke checks using the staging WIF pool/SA, then stops (`promote-production` is skipped).
 - **Push or `workflow_dispatch` on `main`:** Runs `deploy-staging` + smoke checks, then `promote-production` promotes the **exact `@sha256` digest** without rebuilding.
 - **Fail-closed variables:** Uses dedicated repository variables `GCP_STAGING_WIF_PROVIDER` and `GCP_STAGING_DEPLOYER_SA` (no fallback to `GCP_WIF_PROVIDER`, so missing staging config fails closed instead of running staging with production credentials).
-- **Safe concurrency:** Both jobs set `cancel-in-progress: false` so a feature-branch staging dispatch never aborts an active `main` release mid-build before `promote-production` runs.
+- **Safe concurrency:** Both jobs set `cancel-in-progress: false` so a feature-branch staging dispatch never aborts an active `main` release mid-build before `promote-production` runs. GitHub Actions forbids `${{ env.* }}` inside `jobs.<id>.concurrency.group` (only `github`, `inputs`, `vars`, `needs`, `strategy`, and `matrix` contexts are allowed), so use a static literal like `deploy-staging-my-app` / `deploy-production-my-app` (or `${{ inputs.app_name || vars.APP_NAME || 'my-app' }}` in parameterized templates).
 
 ```yaml
 name: Deploy — Build Once, Staging Smoke & Production Digest Promotion
@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: staging
     concurrency:
-      group: deploy-staging-${{ env.APP_NAME }}
+      group: deploy-staging-my-app
       cancel-in-progress: false
     permissions:
       contents: read
@@ -125,7 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: production
     concurrency:
-      group: deploy-production-${{ env.APP_NAME }}
+      group: deploy-production-my-app
       cancel-in-progress: false
     permissions:
       contents: read
