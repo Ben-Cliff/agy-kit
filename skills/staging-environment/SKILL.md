@@ -72,7 +72,7 @@ Keep local `verify-<app>` as the fast default, **except** when `git diff origin/
    ```bash
    gh workflow run deploy.yml --ref "$(git branch --show-current)"
    ```
-2. Watch the dispatched run to completion (`gh run list --workflow=deploy.yml --branch "$(git branch --show-current)" --limit 1`, then `gh run watch <run-id> --exit-status`).
+2. Watch the newly dispatched run to completion (poll `gh run list --workflow=deploy.yml --branch "$(git branch --show-current)" --limit 1` until a new run ID appears, then `gh run watch <run-id> --exit-status`).
 3. Confirm `deploy-staging` + smoke checks passed and `promote-production` was skipped on the non-`main` ref. Record the run URL, `@sha256` digest, and smoke output in `pr-evidence`.
 4. **Headless / Remote Agent browser boundary:** Never weaken IAP/SSO to let a sandboxed headless browser log in. Prove edge auth fail-closed (`302`/`401`/`403`) + cloud revision/job health via CI/CLI smoke checks, paired with local UI proof via `verify-<app>`.
 

@@ -457,9 +457,10 @@ class SkillFrontmatterTest(unittest.TestCase):
         self.assertNotIn('st["uri"]', staging_ref)
         self.assertNotIn("st['uri']", staging_ref)
         self.assertIn('st.get("url") or st.get("uri")', staging_ref)
+        self.assertNotIn("gcloud artifacts docker tags add", staging_ref)
         self.assertRegex(
             staging_ref,
-            r"gcloud artifacts docker tags add\b[\s\S]*?--project=\"\$\{GCP_PROJECT_ID\}\"",
+            r"gcloud artifacts tags update prod\b[\s\S]*?--project=\"\$\{GCP_PROJECT_ID\}\"[\s\S]*?gcloud artifacts tags create prod\b",
         )
 
 
