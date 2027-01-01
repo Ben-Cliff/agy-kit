@@ -57,7 +57,7 @@ Rule 5 in `rules/AGENTS.md` makes the agent apply the decision gate in the `agy-
 | `autonomous-ship` | Lane A / Lane B shipping | Original |
 | `pr-evidence` | Default PR evidence: `pr-assets` screenshots, data tables, JSON/CLI examples (`/pr-evidence`) | Original |
 | `github-projects` | Sync GitHub Projects v2 (`Personal Engineering`) across the 5-gate loop | Original |
-| `github-sdlc-defaults` | Automated release notes, README status badges, and GitHub SDLC baseline checklist | Original |
+| `github-sdlc-defaults` | CI-gated releases with categorized notes, README status badges, default-branch ruleset, and `lane-b` label | Original |
 
 ## Development
 
