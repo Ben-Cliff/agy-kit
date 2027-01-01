@@ -29,7 +29,7 @@ This skill **lists findings and changes no code**.
 ## 2. Look for
 
 1. **Bug:** wrong result, crash, missed edge case (empty, zero, last item, rounding, time zones), broken caller, or a fix patched in one caller while the shared helper stays broken. Check values just below and above every boundary against the actual invariant, not just the ticket's example.
-2. **Risk:** security holes (injection, weak randomness, leaked secrets, missing validation at trust boundaries), data loss (swallowed errors, wrong write order, missing transaction/atomicity).
+2. **Risk:** security holes (injection, weak randomness, leaked secrets, missing validation at trust boundaries), data loss (swallowed errors, wrong write order, missing transaction/atomicity), and—on deployed services—staging/prod bleed (hardcoded prod table/collection prefixes or OAuth callback URLs, background jobs/workers missing env overrides, duplicate staging crons burning quotas, over-broad staging CI IAM, or deploy workflows rebuilding images instead of promoting an immutable `@sha256` digest).
 3. **Scale:** works for 1 user, breaks for many: check-then-write races, duplicated work across workers, unbounded memory/list growth, N+1 queries, $O(n^2)$ on large input, per-process state that must be shared.
 4. **Missing test:** risky new logic (a branch, parser, money, security, data write, bug fix) without a test that fails when it breaks. One good test beats high coverage numbers.
 5. **Speed:** real slowdowns are problems; small wins (repeated work in a hot loop) are suggestions.

@@ -42,7 +42,7 @@ Only edit files inside the verification skill's own directory (`.agents/skills/v
    - One concise live-verification recipe
    Children never drive the app and never edit files.
 
-3. **Reconcile:** Wait for all feature summaries. Merge overlapping live recipes into minimal app states. Spot-check cited drift. Scan recent git history (`git log -n 20 --stat`) for new user-facing surfaces missing from the map (require a concrete source path before flagging a surface as missing).
+3. **Reconcile:** Wait for all feature summaries. Merge overlapping live recipes into minimal app states. Spot-check cited drift. For deployed services, also compare `SKILL.md`'s `Stand-In Delta & Staging Smoke` section against `.github/workflows/deploy*` and `infra/` for drift. Scan recent git history (`git log -n 20 --stat`) for new user-facing surfaces missing from the map (require a concrete source path before flagging a surface as missing).
 
 4. **Live pass (required even when source looks clean):** The coordinator owns all live execution, following the skill's Launch model (one long-lived server/UI driven serially with AGY's `browser` subagent, or isolated sessions per drive for CLIs). Exercise every feature at least once while holding three invariants:
    1. **Health-check discipline:** Run `Doctor` before the first drive, on each fresh session, and after any failed drive. If the UI is wedged on a healthy process, reset/relaunch cleanly.

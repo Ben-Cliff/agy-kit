@@ -5,8 +5,9 @@ description: >-
   tag-triggered releases gated on the repo's CI (.github/workflows/release.yml),
   categorized auto-generated release notes (.github/release.yml), README
   build/release status badges, a default-branch ruleset applied via the REST
-  API, the lane-b label, and an optional PR template. Use when bootstrapping or
-  standardizing a repo's GitHub release, badge, and protection defaults.
+  API, staging/production deployment environments for deployed services, the
+  lane-b label, and an optional PR template. Use when bootstrapping or
+  standardizing a repo's GitHub release, badge, environment, and protection defaults.
 ---
 
 # GitHub SDLC Defaults
@@ -64,5 +65,19 @@ This step changes who can push to the repo, so show the user the ruleset and get
    gh label create lane-b --color D93F0B --description "Requires human PR review" --force
    ```
 5. Offer `references/pull_request_template.md` as `.github/pull_request_template.md` if the repo has none.
+
+## 6. Deployment Environments (`staging` & `production`)
+
+Skip if the repo does not deploy a runtime service (no `.github/workflows/deploy*.yml`). Otherwise configure `staging` -> `production` per **`staging-environment`**:
+
+1. Create both named environments idempotently so GitHub OIDC emits `assertion.environment` (`staging` vs. `production`) and tracks deployment history (use `$GITHUB_PROJECTS_PAT` if `gh api` returns 403 in Remote Agents):
+   ```bash
+   for env in staging production; do
+     curl -sS --fail-with-body -X PUT "https://api.github.com/repos/<OWNER>/<REPO>/environments/${env}" \
+       -H "Authorization: Bearer $GITHUB_PROJECTS_PAT" -H "Accept: application/vnd.github+json" -d '{}'
+   done
+   ```
+2. **Standardize on fail-closed staging WIF variables (works on Free & Pro):** store non-secret `GCP_STAGING_WIF_PROVIDER` and `GCP_STAGING_DEPLOYER_SA` as dedicated repository variables (`gh variable set`, pointing to a **separate** staging WIF pool) with no fallback to `GCP_WIF_PROVIDER`.
+3. **Branch policies (Public / GitHub Pro vs. Free):** on Public or Pro/Team repos, pass `{"deployment_branch_policy":{"protected_branches":true,"custom_branch_policies":false}}` on `production` (keeping required reviewers at `0` for zero-touch Lane A auto-promotion). On GitHub Free private repos, paid protection rules return HTTP `403`—do not retry them; enforce branch + `assertion.environment` locks directly in cloud OIDC/WIF CEL conditions.
 
 Finish by walking `references/sdlc-checklist.md` and reporting each item as done or skipped with the reason.

@@ -39,6 +39,7 @@ Create `.agents/skills/verify-<app>/SKILL.md` with valid YAML frontmatter (`name
   - Check browser console and network errors (zero uncaught errors).
   - Verify what any `--dry-run` or test mode actually skips by observation rather than trusting its flag name.
 - **Cleanup:** Exact teardown for instances and scratch state created by this run. Kill only PIDs/daemons started by the run—never broad `pkill` by process name. **Cleanup must never delete proof artifacts.**
+- **Stand-In Delta & Staging Smoke (deployed apps/services only):** Explicitly list every runtime seam the local stand-in fakes or skips (container runtime, IAP/SSO, cloud DB/Firestore, Secret Manager, background jobs, OAuth callbacks) and give the exact pre-merge `staging` branch dispatch + non-interactive CLI/CI `Doctor` smoke commands per `staging-environment` (noting headless browser SSO/IAP limits in Remote Agents).
 - **Helpers:** Any helper script under `scripts/` must be executable (`chmod +x`) with exact invocation examples shown in `SKILL.md`.
 
 Also check whether the repo has `.agents/environment.json` for AGY Remote Agents; if missing, recommend running `/env-setup` (or note the install/dev-server commands).

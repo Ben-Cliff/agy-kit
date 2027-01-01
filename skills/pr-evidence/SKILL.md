@@ -84,6 +84,7 @@ Closes #<n>
 ## Verification
 - `<exact lint / typecheck / test command>` (<pass count or result>)
 - `verify-this`: `VERIFIED` (<one-line baseline -> treatment summary>)
+- `staging` (when crossing stand-in boundaries): `<run URL or id>` · `@sha256:<digest>` smoke gate passed
 - `ponytail-review`: `Ship` · Lane B (human review)
 ```
 
