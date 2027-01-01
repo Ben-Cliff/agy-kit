@@ -38,6 +38,8 @@ SENSITIVE_PATH_PATTERNS = (
     r"(^|/)terraform(/|$)",
     *GUARDRAIL_PATH_PATTERNS,
 )
+UI_PATH_RE = re.compile(r"\.(?:html?|css|scss|sass|less|jsx|tsx|vue|svelte|m?js)$", re.IGNORECASE)
+UI_IGNORE_RE = re.compile(r"(?:^|/)(?:tests?/|__tests__/|test_[^/]*$)|(?:\.(?:test|spec|config)\.[^/]+$)", re.IGNORECASE)
 SECRET_FILE_RE = re.compile(
     r"(^|/)\.env(\.(?!example$|template$|sample$)[^/\s]+)?$"
     r"|(^|/)\.(ssh|aws|gnupg)(/|$)"
@@ -118,6 +120,20 @@ def gh_subcommand(tokens: list[str]) -> list[str]:
     return rest
 
 
+def gh_repo_flags(tokens: list[str]) -> list[str]:
+    """Extract `-R <repo>` or `--repo=<repo>` from a `gh` command."""
+    idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
+    if idx is None:
+        return []
+    rest = tokens[idx + 1 :]
+    for i, opt in enumerate(rest):
+        if opt in ("-R", "--repo") and i + 1 < len(rest):
+            return ["-R", rest[i + 1]]
+        if opt.startswith("--repo="):
+            return [opt]
+    return []
+
+
 def push_block_reason(args: list[str], cwd: str) -> str | None:
     flags, positional, has_repo = [], [], False
     i = 0
@@ -177,7 +193,12 @@ def is_guardrail_path(path: str) -> bool:
     return any(re.search(p, norm) for p in GUARDRAIL_PATH_PATTERNS)
 
 
-def branch_diff(root: str) -> tuple[int, int, list[str]] | None:
+def is_ui_path(path: str) -> bool:
+    norm = path.replace("\\", "/")
+    return bool(UI_PATH_RE.search(norm)) and not bool(UI_IGNORE_RE.search(norm))
+
+
+def branch_diff(root: str) -> tuple[int, int, list[str], list[str]] | None:
     base = next(
         (b for b in ("origin/main", "origin/master", "main", "master")
          if git(root, "rev-parse", "--verify", "--quiet", b)),
@@ -197,7 +218,8 @@ def branch_diff(root: str) -> tuple[int, int, list[str]] | None:
         files.append(path)
         lines += sum(int(n) for n in (added, deleted) if n.isdigit())
     sensitive = [f for f in files if any(re.search(p, f) for p in SENSITIVE_PATH_PATTERNS)]
-    return len(files), lines, sensitive
+    ui_files = [f for f in files if is_ui_path(f)]
+    return len(files), lines, sensitive, ui_files
 
 
 def match_head_commit(args: list[str]) -> str | None:
@@ -209,7 +231,41 @@ def match_head_commit(args: list[str]) -> str | None:
     return None
 
 
-def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
+def pr_ref_from_merge_args(args: list[str]) -> str | None:
+    value_flags = {"--match-head-commit", "--author-email", "--body", "-b", "--body-file", "-F", "--subject", "-t", "--repo", "-R"}
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in value_flags:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg
+    return None
+
+
+def pr_has_ui_evidence(pr_ref: str | None, repo_flags: list[str], cwd: str) -> tuple[bool, str]:
+    cmd = ["gh", *repo_flags, "pr", "view"]
+    if pr_ref:
+        cmd.append(pr_ref)
+    cmd.extend(["--json", "body", "--jq", ".body"])
+    try:
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=4, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"cannot verify PR screenshot evidence ({exc})"
+    if proc.returncode != 0:
+        return False, "cannot verify PR screenshot evidence via `gh pr view`"
+    body = proc.stdout or ""
+    has_img = bool(re.search(r"!\[[^\]]*\]\(https://[^)]*(?:pr-assets|/blob/[0-9a-f]{7,40}/pr-\d+/)[^)]*\)", body))
+    has_waiver = bool(re.search(r"(?:^|\s)(?:screenshots-waived:|no-ui-change\b)", body, re.IGNORECASE))
+    if has_img or has_waiver:
+        return True, ""
+    return False, "PR body is missing `pr-assets` screenshot links (run `pr-evidence`)"
+
+
+def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = None) -> tuple[str, str]:
     root = git(cwd, "rev-parse", "--show-toplevel")
     if not root:
         return "force_ask", "Not in a git repo; cannot verify Lane A receipt."
@@ -231,13 +287,17 @@ def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
     if diff is None:
         problems.append("cannot compute branch diff against main/master")
     else:
-        files, lines, sensitive = diff
+        files, lines, sensitive, ui_files = diff
         if files > MAX_LANE_A_FILES:
             problems.append(f"{files} files changed (limit {MAX_LANE_A_FILES})")
         if lines > MAX_LANE_A_LINES:
             problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
         if sensitive:
             problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
+        if ui_files and not problems:
+            ok, reason = pr_has_ui_evidence(pr_ref_from_merge_args(args), repo_flags or [], root)
+            if not ok:
+                problems.append(f"UI files changed ({', '.join(ui_files[:3])}): {reason}")
     if problems:
         return "force_ask", "Lane A gate needs human approval: " + "; ".join(problems)
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
@@ -293,7 +353,7 @@ def check_run_command(args: dict, cwd: str) -> None:
                     emit("force_ask", "Force-pushing without `--force-with-lease` requires human approval.")
         gh_args = gh_subcommand(tokens)
         if gh_args[:2] == ["pr", "merge"]:
-            emit(*merge_decision(gh_args[2:], effective_cwd))
+            emit(*merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(tokens)))
         if gh_args[:1] == ["api"] and re.search(
             r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
         ):

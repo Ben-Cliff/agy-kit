@@ -211,6 +211,51 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(res["decision"], "force_ask")
         self.assertIn("branch diff", res["reason"])
 
+    def _run_with_fake_gh(self, body: str) -> dict[str, str]:
+        bin_dir = self.repo / ".fake-bin"
+        bin_dir.mkdir(exist_ok=True)
+        gh_bin = bin_dir / "gh"
+        gh_bin.write_text(f"#!/usr/bin/env python3\nimport sys\nprint({body!r})\n")
+        gh_bin.chmod(0o755)
+        import os
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        payload = {"cwd": str(self.repo), "toolCall": {"name": "run_command", "args": {"CommandLine": self.merge}}}
+        proc = subprocess.run(
+            [sys.executable, str(GATE)], input=json.dumps(payload),
+            capture_output=True, text=True, check=True, env=env,
+        )
+        return json.loads(proc.stdout)
+
+    def test_ui_changes_require_pr_assets_screenshot_evidence(self) -> None:
+        (self.repo / "index.html").write_text("<h1>Hi</h1>\n")
+        git(self.repo, "add", "index.html")
+        git(self.repo, "commit", "-qm", "ui")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
+        self.receipt()
+
+        missing = self._run_with_fake_gh("## Summary\n- updated heading\n")
+        self.assertEqual(missing["decision"], "force_ask")
+        self.assertIn("pr-assets", missing["reason"])
+
+        with_img = self._run_with_fake_gh(
+            "## Screenshots\n![Updated](https://github.com/o/r/blob/abc1234/pr-12/home.png?raw=true)\n"
+        )
+        self.assertEqual(with_img["decision"], "allow")
+
+        waived = self._run_with_fake_gh("screenshots-waived: whitespace only\n")
+        self.assertEqual(waived["decision"], "allow")
+
+    def test_ui_test_files_do_not_require_screenshots(self) -> None:
+        (self.repo / "app.test.js").write_text("test('ok', () => {})\n")
+        git(self.repo, "add", "app.test.js")
+        git(self.repo, "commit", "-qm", "ui test")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
+        self.receipt()
+        self.assertEqual(self.decision(self.merge), "allow")
+
 
 if __name__ == "__main__":
     unittest.main()
