@@ -4,7 +4,7 @@ on:
   push:
     tags:
       - "v[0-9]*"
-  # Re-publish an existing tag: gh workflow run release.yml --ref v1.2.3
+  # Retry a tag whose release failed or was deleted: gh workflow run release.yml --ref v1.2.3
   workflow_dispatch:
 
 permissions:
@@ -14,13 +14,14 @@ jobs:
   verify:
     # Reuse the repo's CI as the release gate so the two never drift.
     # ci.yml must declare `on: workflow_call` and request no more than `contents: read`.
-    # No ci.yml? Replace `uses:` with an inline job:
+    # No ci.yml? Replace `uses:` and `secrets:` with an inline job:
     #   runs-on: ubuntu-latest
     #   steps:
     #     - uses: actions/checkout@v4
     #     - run: <TEST_COMMAND>
     if: startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
+    secrets: inherit
 
   release:
     needs: verify

@@ -27,8 +27,8 @@ Apply the standard GitHub release, badge, and branch-protection defaults to any 
 Copy `references/release.yml`. If `ci.yml` exists, add `workflow_call:` to its `on:` block so the release reuses it as the gate. If there is no `ci.yml`, swap `uses:` for the inline job shown in the template comment.
 
 What the template guarantees:
-- Runs on `v[0-9]*` tag pushes, or `gh workflow run release.yml --ref <tag>` to re-publish an existing tag. Dispatch from a branch skips both jobs. Tags created before `release.yml` existed cannot be dispatched because the workflow file is read from the tag.
-- `release` needs `verify`, so a red tag never publishes.
+- Runs on `v[0-9]*` tag pushes, or `gh workflow run release.yml --ref <tag>` to retry a tag whose release failed or was deleted (an existing release is left untouched). Dispatch from a branch skips both jobs. Tags created before `release.yml` existed cannot be dispatched because the workflow file is read from the tag.
+- `release` needs `verify`, so a red tag never publishes. `secrets: inherit` passes repo secrets to the reused CI so secret-dependent tests behave as they do on `main`.
 - `contents: read` at workflow level and `contents: write` only on `release`. A reused `ci.yml` that requests more permissions will fail to start, so keep its permissions at `contents: read`.
 - Idempotent: skips if the release exists, then runs `gh release create --generate-notes --verify-tag`, adding `--prerelease` for tags containing `-` (e.g. `v1.2.0-rc1`).
 
