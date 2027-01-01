@@ -60,6 +60,7 @@ CURL_DATA_FLAGS = {
     "--data-ascii", "--json", "-F", "--form",
 }
 SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash"}
+SHELL_OPTION_VALUE_FLAGS = {"--rcfile", "--init-file"}
 GUARDRAIL_PATH_PATTERNS = (
     r"(^|/)hooks\.json$",
     r"(^|/)merge-gate\.py$",
@@ -292,6 +293,21 @@ def has_ui_evidence(body: str) -> bool:
     return has_img or has_waiver
 
 
+def release_yml_needs_labels(path: Path) -> bool:
+    """True if release.yml exists and has any category label besides the `*` catch-all."""
+    try:
+        cats = path.read_text(encoding="utf-8").partition("categories:")[2]
+    except OSError:
+        return path.exists()
+    except ValueError:
+        return True
+    items = [m for m in re.findall(r"^\s*-\s+(.+?)\s*$", cats, re.MULTILINE) if not re.match(r"^[\w-]+:", m)]
+    for inline in re.findall(r"labels:\s*\[([^\]]*)\]", cats):
+        items.extend(inline.split(","))
+    labels = [v.strip().strip("'\"") for v in items if v.strip()]
+    return not labels or any(v != "*" for v in labels)
+
+
 def pr_metadata_problems(
     pr_ref: str | None,
     repo_flags: list[str],
@@ -379,7 +395,7 @@ def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = Non
             problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
         if sensitive:
             problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
-        need_labels = (Path(root) / ".github" / "release.yml").is_file()
+        need_labels = release_yml_needs_labels(Path(root) / ".github" / "release.yml")
         if (ui_files or need_labels) and not problems:
             problems.extend(
                 pr_metadata_problems(
@@ -419,15 +435,23 @@ def shell_script_arg(tokens: list[str]) -> str | None:
             continue
         name = os.path.basename(tokens[i])
         if name in SHELL_INTERPRETERS:
-            j = i + 1
-            while j < len(tokens) and tokens[j].startswith("-"):
+            j, has_c = i + 1, False
+            while j < len(tokens) and tokens[j][:1] in ("-", "+"):
                 opt = tokens[j]
                 if opt == "--":
-                    return None
-                if (opt.startswith("-") and not opt.startswith("--") and "c" in opt[1:]) or opt == "--command":
-                    return tokens[j + 1] if j + 1 < len(tokens) else None
+                    j += 1
+                    break
+                if opt in SHELL_OPTION_VALUE_FLAGS:
+                    j += 2
+                    continue
+                if opt == "--command":
+                    has_c = True
+                elif not opt.startswith("--"):
+                    has_c = has_c or "c" in opt[1:]
+                    j += 1 + sum(ch in "oO" for ch in opt[1:])
+                    continue
                 j += 1
-            return None
+            return tokens[j] if has_c and j < len(tokens) else None
         if name in SHELL_WRAPPERS:
             i += 1
             while i < len(tokens) and tokens[i].startswith("-"):
@@ -437,8 +461,54 @@ def shell_script_arg(tokens: list[str]) -> str | None:
     return None
 
 
+def substitutions(cmd: str) -> list[str]:
+    """Return bodies of `...` and $(...) the shell would run (skips single quotes and escapes)."""
+    out: list[str] = []
+    i, n, in_double = 0, len(cmd), False
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            end = cmd.find("'", i + 1)
+            i = n if end < 0 else end + 1
+            continue
+        if ch == '"':
+            in_double = not in_double
+        elif ch == "`":
+            j = i + 1
+            while j < n and cmd[j] != "`":
+                j += 2 if cmd[j] == "\\" else 1
+            out.append(cmd[i + 1 : j])
+            i = j + 1
+            continue
+        elif cmd.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if cmd[j] == "\\":
+                    j += 1
+                elif cmd[j] == "'":
+                    end = cmd.find("'", j + 1)
+                    j = n - 1 if end < 0 else end
+                elif cmd[j] == '"':
+                    j += 1
+                    while j < n and cmd[j] != '"':
+                        j += 2 if cmd[j] == "\\" else 1
+                elif cmd[j] == "(":
+                    depth += 1
+                elif cmd[j] == ")":
+                    depth -= 1
+                j += 1
+            out.append(cmd[i + 2 : j - 1 if depth == 0 else j])
+            i = j
+            continue
+        i += 1
+    return out
+
+
 def command_segments(cmd: str, _depth: int = 0) -> list[list[str]]:
-    """Split a shell command preserving quotes and unwrapping `sh -c` scripts."""
+    """Split a shell command preserving quotes and unwrapping `sh -c` scripts and substitutions."""
     if _depth > 4:
         return []
     try:
@@ -467,6 +537,8 @@ def command_segments(cmd: str, _depth: int = 0) -> list[list[str]]:
         script = shell_script_arg(seg)
         if script:
             expanded.extend(command_segments(script, _depth + 1))
+    for sub in substitutions(cmd):
+        expanded.extend(command_segments(sub, _depth + 1))
     return expanded
 
 
@@ -478,6 +550,8 @@ def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
         arg = args[i]
         if arg == "--":
             break
+        if arg in ("--help", "-h"):
+            return "allow", ""
         if arg in ("--body", "-b") and i + 1 < len(args):
             body_texts.append(args[i + 1])
             i += 2
@@ -536,6 +610,8 @@ def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
 
 
 def gh_api_creates_pr(args: list[str]) -> bool:
+    if any("createPullRequest" in arg for arg in args):
+        return True
     explicit: str | None = None
     has_body = False
     has_pulls_target = False

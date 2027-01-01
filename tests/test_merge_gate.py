@@ -393,6 +393,57 @@ class MergeGateTest(unittest.TestCase):
         argv = json.loads(calls[0])
         self.assertIn("body,labels", argv)
 
+    def test_command_substitution_and_shell_option_bypasses(self) -> None:
+        for cmd in (
+            "echo `gh pr create --fill`",
+            'echo "$(gh pr create --fill)"',
+            'x="$(echo a; gh pr create --fill)"',
+            "echo `gh pr merge 12`",
+            'echo "$(gh pr merge 12)"',
+            "echo \"$(echo \"$(gh pr merge 12)\")\"",
+            "bash -O extglob -c 'gh pr create --fill'",
+            "bash -o pipefail -c 'gh pr create --fill'",
+            "bash --rcfile /dev/null -c 'gh pr create --fill'",
+            "bash -eo pipefail -c 'gh pr create --fill'",
+            "bash +O extglob -c 'gh pr create --fill'",
+            "bash -c -- 'gh pr create --fill'",
+            "echo \"$(bash -eo pipefail -c 'gh pr create --fill')\"",
+            "echo \"$(echo ')'; gh pr create --fill)\"",
+            'echo "$(echo ")"; gh pr create --fill)"',
+            'echo "x $(gh pr create --fill',
+            'echo "$(echo "a\\")"; gh pr create --fill)"',
+            "bash -oc pipefail 'gh pr create --fill'",
+            "gh api graphql -f query='mutation { createPullRequest(input: {}) { pullRequest { id } } }'",
+        ):
+            self.assertEqual(self.decision(cmd), "force_ask", cmd)
+
+        for cmd in (
+            "gh pr create --help",
+            "gh pr create -h",
+            "echo '$(gh pr create --fill)'",
+            "echo '`gh pr merge 12`'",
+            'gh pr create --body "Closes #42; see `docs` and $(notes)"',
+            "echo \\`gh pr create --fill\\`",
+            'echo "$("',
+            "echo `unterminated",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+    def test_wildcard_only_release_yml_skips_label_check(self) -> None:
+        self.receipt()
+        (self.repo / ".github").mkdir()
+        release = self.repo / ".github" / "release.yml"
+        release.write_text('changelog:\n  categories:\n    - title: All\n      labels:\n        - "*"\n')
+        chore = json.dumps({"body": "Closes #1", "labels": [{"name": "chore"}]})
+        self.assertEqual(self._run_with_fake_gh(chore)["decision"], "allow")
+
+        release.write_text(
+            "changelog:\n  exclude:\n    labels:\n      - ignore-for-release\n"
+            "  categories:\n    - title: Features\n      labels: [enhancement]\n"
+            '    - title: Other\n      labels:\n        - "*"\n'
+        )
+        self.assertEqual(self._run_with_fake_gh(chore)["decision"], "force_ask")
+
 
 if __name__ == "__main__":
     unittest.main()
