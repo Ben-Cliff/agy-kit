@@ -23,7 +23,8 @@ Run the repository's fast checks (typecheck, linter, unit/integration tests) and
 2. Run **`verify-this`** for the primary fix or feature claim:
    - Confirm `baseline` vs. `treatment` evidence and obtain verdict `VERIFIED`.
    - For UI changes, capture before/after screenshots (and recordings when available), embed them in `walkthrough.md`, and keep the files ready for `pr-evidence`.
-3. If verdict is `NOT VERIFIED` or `INCONCLUSIVE`, **stop**—fix the issue or report the blocker. Do not open a merge-ready PR.
+3. **Stand-in boundary gate (deployed services):** If the repo defines a `staging` workflow target and `git diff origin/main...HEAD` crosses a local stand-in boundary (`Dockerfile`, auth/IAP, cloud DB/Firestore, Secret Manager/IAM, background jobs, OAuth callbacks, `infra/`, or `.github/workflows/deploy*`), load **`staging-environment`**, dispatch the feature branch to `staging`, and confirm its smoke gate passes before continuing.
+4. If verdict is `NOT VERIFIED`, `INCONCLUSIVE`, or staging smoke fails, **stop**—fix the issue or report the blocker. Do not open a merge-ready PR.
 
 ## Step 3: Code Quality Review
 
@@ -46,7 +47,7 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 ## Step 5: Open PR (with Default Evidence)
 
 1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
-2. Build and attach PR evidence by default via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, the review verdict, and the lane.
+2. Build and attach PR evidence by default via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, any staging smoke digest/run summary, the review verdict, and the lane.
 3. **Lane B:** if tracked on a GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge
@@ -59,7 +60,7 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
    ```bash
    gh pr merge <pr-number> --squash --auto --delete-branch --match-head-commit <headSha>
    ```
-3. If tracked on a GitHub Project (`github-projects`), once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), confirm or set the item's `Status` to `Done`.
-4. Report the PR URL, merge status, and follow-up risks in 2–3 lines.
+3. Once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), if the repo triggers `.github/workflows/deploy*.yml` on `main`, check that the `staging -> production` digest-promotion run passes (or note if awaiting an approval gate), then confirm or set any tracked GitHub Project item's `Status` to `Done`.
+4. Report the PR URL, merge/promotion status, and follow-up risks in 2–3 lines.
 
 > The hook is an early warning, not the security boundary. `main` must be protected by GitHub branch protection (PR required, force-push blocked).

@@ -32,6 +32,7 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | **Starting a new project or picking a stack** | Load `choose-language` to pick TypeScript, Go, Rust, or Python, then load its `*-design` skill. |
 | **Writing or reviewing code** | Load `ponytail` plus the repo's language skill (`typescript-design`, `go-design`, `rust-design`, or `python-design`). |
 | **Code written, claiming it works** | Run repo checks (`scripts/check.sh` or test suite), `.agents/skills/verify-<app>/` if present, and `verify-this` for baseline-vs-treatment proof. |
+| **Designing/auditing staging or diff crosses a cloud stand-in boundary** (`Dockerfile`, auth/IAP, cloud DB, secrets/IAM, jobs, callbacks, `infra/`, `deploy.yml`) | Load `staging-environment` to design/audit isolation or dispatch and smoke-check the feature branch on staging before merge. |
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
 | **Adding or refreshing PR visual/data evidence** | Run `pr-evidence` (`/pr-evidence`) to attach `pr-assets` screenshots, data tables, or JSON/CLI examples to the PR body. |
 | **Ready to open or merge a PR** | Run `autonomous-ship` (includes `pr-evidence` by default; Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |

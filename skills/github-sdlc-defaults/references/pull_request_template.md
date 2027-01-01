@@ -8,6 +8,7 @@ Closes #
 
 - [ ] Repo checks pass (`scripts/check.sh` / test suite)
 - [ ] `verify-this` verdict: `VERIFIED`
+- [ ] Staging smoke gate passed (when crossing cloud/container/auth/DB stand-in boundaries)
 - [ ] `ponytail-review` verdict: `Ship`
 
 ## Lane

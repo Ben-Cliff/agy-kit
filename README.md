@@ -21,7 +21,7 @@ That loads the skills, the always-on rules (`rules/AGENTS.md`, `rules/response-f
 | :-- | :-- | :-- |
 | 1. Scope | `/grill-me` → `/plan` for big or ambiguous work; [`templates/PROMPT_TEMPLATE.md`](./templates/PROMPT_TEMPLATE.md) for bounded fixes | Objective, scope, and falsifiable acceptance criteria are written down |
 | 2. Build | `ponytail` | Smallest complete diff, callers and tests updated |
-| 3. Prove | Fast checks + `verify-<app>` + `verify-this` (browser subagent, screenshots in `walkthrough.md`) | Verdict `VERIFIED` |
+| 3. Prove | Fast checks + `verify-<app>` + `verify-this` (browser subagent, screenshots in `walkthrough.md`; plus `staging-environment` smoke proof when crossing cloud stand-in boundaries) | Verdict `VERIFIED` (and staging smoke green when applicable) |
 | 4. Review | `ponytail-review` on the whole diff in a fresh subagent (`thermo-nuclear-code-quality-review` for refactors or on request) | Verdict `Ship`, zero Must-fix |
 | 5. Ship | `autonomous-ship` + `pr-evidence` | Lane B: PR open with visual/data/JSON evidence. Lane A: pinned auto-merge (below) |
 
@@ -51,13 +51,14 @@ Rule 5 in `rules/AGENTS.md` makes the agent apply the decision gate in the `agy-
 | `ponytail` / `ponytail-review` | Smallest complete change; senior on-call review | [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail) |
 | `verify-this` | Falsifiable baseline-vs-treatment proof | [cursor/plugins](https://github.com/cursor/plugins/tree/main/cursor-team-kit) |
 | `create-` / `maintain-verification-skill` | Generate and maintain `verify-<app>` | [cursor/plugins pstack](https://github.com/cursor/plugins/tree/main/pstack) |
+| `staging-environment` | Pre-prod staging architecture, dual-OIDC blast-radius isolation, digest promotion, and branch smoke gates | Original |
 | `thermo-nuclear-code-quality-review` | Strict structural audit | [cursor/plugins](https://github.com/cursor/plugins/tree/main/cursor-team-kit) |
 | `choose-language` | Pick TypeScript, Go, Rust, or Python and route to its design skill | Original |
 | `typescript-design` / `go-design` / `rust-design` / `python-design` | Language-specific idioms and strict compiler/linter gates | Original |
 | `autonomous-ship` | Lane A / Lane B shipping | Original |
 | `pr-evidence` | Default PR evidence: `pr-assets` screenshots, data tables, JSON/CLI examples (`/pr-evidence`) | Original |
 | `github-projects` | Sync GitHub Projects v2 (`Personal Engineering`) across the 5-gate loop | Original |
-| `github-sdlc-defaults` | CI-gated releases with categorized notes, README status badges, default-branch ruleset, and `lane-b` label | Original |
+| `github-sdlc-defaults` | CI-gated releases with categorized notes, README status badges, default-branch ruleset, deployment environments, and `lane-b` label | Original |
 
 ## Development
 

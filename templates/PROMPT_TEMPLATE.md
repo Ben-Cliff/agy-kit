@@ -25,6 +25,7 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
   1. **Baseline:** <exact failing behavior or missing state before the fix>
   2. **Treatment:** <exact user-visible passing state + zero console/network errors>
   3. **Checks:** `bash scripts/check.sh` (or `<typecheck && lint && test>`) exits 0.
+  4. **Staging (when crossing cloud/container/auth/DB stand-in boundaries):** dispatch branch to staging via `staging-environment` and include digest + smoke result in PR evidence.
 - Include concrete PR evidence via `pr-evidence` (screenshots via `/browser` for UI changes, or data tables / JSON / CLI examples for non-UI changes) and embed UI proof in `walkthrough.md`.
 - Finish with `autonomous-ship`.
 ```

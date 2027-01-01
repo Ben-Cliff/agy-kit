@@ -3,23 +3,66 @@
 from __future__ import annotations
 
 import re
+import textwrap
 import unittest
 from pathlib import Path
 
-SKILLS = Path(__file__).resolve().parents[1] / "skills"
+ROOT = Path(__file__).resolve().parents[1]
+SKILLS = ROOT / "skills"
+MAX_SKILL_LINES = 140
+FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
+REL_LINK_RE = re.compile(r"\]\((?!(?:https?|mailto):|#)([^)#\s]+)")
+INLINE_PY_RE = re.compile(r"python3 -c '([^']+)'", re.DOTALL)
 
 
 class SkillFrontmatterTest(unittest.TestCase):
-    def test_every_skill_has_matching_name_and_description(self) -> None:
+    def test_every_skill_has_matching_name_description_and_line_budget(self) -> None:
         skill_files = sorted(SKILLS.glob("*/SKILL.md"))
         self.assertTrue(skill_files)
         for path in skill_files:
             with self.subTest(skill=path.parent.name):
-                match = re.match(r"---\n(.*?)\n---\n", path.read_text(), re.DOTALL)
+                text = path.read_text(encoding="utf-8")
+                match = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
                 self.assertIsNotNone(match, "missing frontmatter")
                 front = match.group(1)
                 self.assertRegex(front, rf"(?m)^name: {re.escape(path.parent.name)}$")
                 self.assertRegex(front, r"(?m)^description: \S")
+                lines = len(text.splitlines())
+                self.assertLessEqual(lines, MAX_SKILL_LINES, f"{path.name} has {lines} lines (> {MAX_SKILL_LINES})")
+
+    def test_relative_links_in_skills_and_readme_resolve_on_disk(self) -> None:
+        md_files = [ROOT / "README.md", *sorted(SKILLS.rglob("*.md"))]
+        for md_path in md_files:
+            stripped = FENCED_BLOCK_RE.sub("", md_path.read_text(encoding="utf-8"))
+            for rel in REL_LINK_RE.findall(stripped):
+                target = (md_path.parent / rel).resolve()
+                with self.subTest(source=str(md_path.relative_to(ROOT)), link=rel):
+                    self.assertTrue(target.exists(), f"broken relative link {rel} in {md_path}")
+
+    def test_every_skill_is_listed_in_readme(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for path in sorted(SKILLS.glob("*/SKILL.md")):
+            name = path.parent.name
+            with self.subTest(skill=name):
+                listed = f"`{name}`" in readme or (
+                    name == "create-verification-skill" and "`create-` / `maintain-verification-skill`" in readme
+                )
+                self.assertTrue(listed, f"`{name}` missing from README.md")
+
+    def test_staging_environment_wired_into_turn1_rule_and_skills(self) -> None:
+        staging_skill = SKILLS / "staging-environment" / "SKILL.md"
+        staging_ref = SKILLS / "staging-environment" / "references" / "github-actions-gcp-wif.md"
+        self.assertTrue(staging_skill.is_file(), "missing skills/staging-environment/SKILL.md")
+        self.assertTrue(staging_ref.is_file(), "missing staging-environment GCP/GitHub reference")
+        rules_text = (ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("staging-environment", rules_text)
+        self.assertIn("stand-in boundary", rules_text)
+
+    def test_inline_python_c_snippets_compile(self) -> None:
+        for md_path in sorted(SKILLS.rglob("*.md")):
+            for idx, snippet in enumerate(INLINE_PY_RE.findall(md_path.read_text(encoding="utf-8"))):
+                with self.subTest(source=str(md_path.relative_to(ROOT)), snippet=idx):
+                    compile(textwrap.dedent(snippet), f"{md_path.name}#py-{idx}", "exec")
 
 
 if __name__ == "__main__":
