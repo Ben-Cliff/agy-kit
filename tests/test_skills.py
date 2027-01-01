@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import stat
+import subprocess
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -13,6 +18,20 @@ MAX_SKILL_LINES = 140
 FENCED_BLOCK_RE = re.compile(r"```.*?```", re.DOTALL)
 REL_LINK_RE = re.compile(r"\]\((?!(?:https?|mailto):|#)([^)#\s]+)")
 INLINE_PY_RE = re.compile(r"python3 -c '([^']+)'", re.DOTALL)
+
+
+def _extract_release_run_script(workflow_text: str) -> str:
+    marker = "run: |\n"
+    idx = workflow_text.find(marker)
+    if idx == -1:
+        raise AssertionError("release.yml missing `run: |` block")
+    raw = workflow_text[idx + len(marker) :]
+    lines: list[str] = []
+    for line in raw.splitlines():
+        if line.strip() and not line.startswith("          "):
+            break
+        lines.append(line[10:] if line.startswith("          ") else "")
+    return "\n".join(lines).strip()
 
 
 class SkillFrontmatterTest(unittest.TestCase):
@@ -111,9 +130,15 @@ class SkillFrontmatterTest(unittest.TestCase):
     def test_no_env_context_in_workflow_concurrency_blocks(self) -> None:
         concurrency_re = re.compile(r"^([ \t]*)concurrency:[ \t]*(.*)$")
         env_ctx_re = re.compile(r"\$\{\{\s*env\.")
-        for md_path in sorted(SKILLS.rglob("*.md")):
-            text = md_path.read_text(encoding="utf-8")
-            for block_idx, raw_block in enumerate(FENCED_BLOCK_RE.findall(text)):
+        workflow_sources = [
+            *sorted(SKILLS.rglob("*.md")),
+            *sorted(SKILLS.rglob("*.yml")),
+            *sorted((ROOT / ".github" / "workflows").glob("*.yml")),
+        ]
+        for src_path in workflow_sources:
+            text = src_path.read_text(encoding="utf-8")
+            blocks = FENCED_BLOCK_RE.findall(text) if src_path.suffix == ".md" else [f"```yaml\n{text}\n```"]
+            for block_idx, raw_block in enumerate(blocks):
                 lines = raw_block.splitlines()[1:]
                 if lines and lines[-1].strip().startswith("```"):
                     lines = lines[:-1]
@@ -138,12 +163,287 @@ class SkillFrontmatterTest(unittest.TestCase):
                         block_lines.append(nxt)
                         j += 1
                     snippet = "\n".join(block_lines)
-                    with self.subTest(source=str(md_path.relative_to(ROOT)), block=block_idx, line=lines[i]):
+                    with self.subTest(source=str(src_path.relative_to(ROOT)), block=block_idx, line=lines[i]):
                         self.assertIsNone(
                             env_ctx_re.search(snippet),
                             f"concurrency block must not reference ${{{{ env.* }}}}: {snippet}",
                         )
                     i = j
+
+    def test_github_sdlc_defaults_auto_release_and_private_badge_rules(self) -> None:
+        sdlc = (SKILLS / "github-sdlc-defaults" / "SKILL.md").read_text(encoding="utf-8")
+        badges = (SKILLS / "github-sdlc-defaults" / "references" / "readme-badges.md").read_text(encoding="utf-8")
+        ref_release = (SKILLS / "github-sdlc-defaults" / "references" / "release.yml").read_text(encoding="utf-8")
+        repo_release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+
+        self.assertEqual(repo_release, ref_release, ".github/workflows/release.yml drifted from references/release.yml")
+        self.assertIn("branches:", ref_release)
+        self.assertIn("concurrency:", ref_release)
+        self.assertIn("cancel-in-progress: false", ref_release)
+        self.assertIn("pull-requests: read", ref_release)
+        self.assertIn("ignore-for-release", sdlc)
+        self.assertIn("dependencies", sdlc)
+        self.assertRegex(sdlc, r"(?i)v0\.1\.0")
+        self.assertRegex(sdlc, r"(?i)private")
+        self.assertRegex(badges, r"(?i)public.*only|omit.*private|private.*omit")
+
+    def test_release_workflow_script_semver_and_idempotency(self) -> None:
+        ref_release = (SKILLS / "github-sdlc-defaults" / "references" / "release.yml").read_text(encoding="utf-8")
+        script = _extract_release_run_script(ref_release)
+
+        def run_case(
+            *,
+            github_ref: str,
+            github_sha: str,
+            tag_name: str,
+            tags: list[dict[str, object]],
+            pulls: list[dict[str, object]],
+            existing_releases: list[str] | None = None,
+            commit_message: str = "chore: update",
+            compare_status: str = "ahead",
+        ) -> list[list[str]]:
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_dir = Path(tmp)
+                state_file = tmp_dir / "state.json"
+                calls_file = tmp_dir / "calls.jsonl"
+                state_file.write_text(
+                    json.dumps(
+                        {
+                            "tags": tags,
+                            "pulls": pulls,
+                            "existing_releases": existing_releases or [],
+                            "commit": {"commit": {"message": commit_message}},
+                            "compare": {"status": compare_status},
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                fake_gh = tmp_dir / "gh"
+                fake_gh.write_text(
+                    textwrap.dedent(
+                        """\
+                        #!/usr/bin/env python3
+                        import json, os, subprocess, sys
+                        state = json.loads(open(os.environ["FAKE_GH_STATE"], encoding="utf-8").read())
+                        args = sys.argv[1:]
+                        with open(os.environ["FAKE_GH_CALLS"], "a", encoding="utf-8") as fh:
+                            fh.write(json.dumps(args) + "\\n")
+                        if args[:2] == ["release", "view"]:
+                            sys.exit(0 if args[2] in state["existing_releases"] else 1)
+                        if args[:2] == ["release", "create"]:
+                            sys.exit(0)
+                        if args[:1] == ["api"]:
+                            jq_expr = None
+                            slurp = "--slurp" in args
+                            clean = []
+                            i = 1
+                            while i < len(args):
+                                if args[i] == "--jq":
+                                    jq_expr = args[i + 1]
+                                    i += 2
+                                elif args[i] in ("--paginate", "--slurp"):
+                                    i += 1
+                                else:
+                                    clean.append(args[i])
+                                    i += 1
+                            path_only = clean[0].split("?", 1)[0]
+                            if path_only.endswith("/tags"):
+                                payload = [state["tags"]] if slurp else state["tags"]
+                            elif "/compare/" in path_only:
+                                payload = state["compare"]
+                            elif path_only.endswith("/pulls"):
+                                payload = state["pulls"]
+                            else:
+                                payload = state["commit"]
+                            raw = json.dumps(payload)
+                            if jq_expr:
+                                out = subprocess.check_output(["jq", "-r", jq_expr], input=raw, text=True)
+                                sys.stdout.write(out)
+                            else:
+                                sys.stdout.write(raw)
+                            sys.exit(0)
+                        sys.exit(2)
+                        """
+                    ),
+                    encoding="utf-8",
+                )
+                fake_gh.chmod(fake_gh.stat().st_mode | stat.S_IEXEC)
+                env = {
+                    **os.environ,
+                    "PATH": f"{tmp_dir}:{os.environ['PATH']}",
+                    "FAKE_GH_STATE": str(state_file),
+                    "FAKE_GH_CALLS": str(calls_file),
+                    "GH_TOKEN": "test-token",
+                    "GH_REPO": "Ben-Cliff/agy-kit",
+                    "GITHUB_REF": github_ref,
+                    "GITHUB_SHA": github_sha,
+                    "TAG_NAME": tag_name,
+                }
+                proc = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, f"script failed: {proc.stderr}\n{proc.stdout}")
+                if not calls_file.exists():
+                    return []
+                return [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines()]
+
+        sha = "aaa111"
+        # 1. First release on main -> v0.1.0
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "enhancement"}]}],
+        )
+        creates = [c for c in calls if c[:2] == ["release", "create"]]
+        self.assertEqual(creates, [["release", "create", "v0.1.0", "--target", sha, "--title", "v0.1.0", "--generate-notes"]])
+
+        # 2. Patch bump on bug PR -> v0.1.1
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.1.0", "commit": {"sha": "old000"}}],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "bug"}]}],
+        )
+        creates = [c for c in calls if c[:2] == ["release", "create"]]
+        self.assertEqual(creates, [["release", "create", "v0.1.1", "--target", sha, "--title", "v0.1.1", "--generate-notes"]])
+
+        # 3. Minor bump with multi-digit patch (v0.1.10 > v0.1.9) and pre-release ignored -> v0.2.0
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[
+                {"name": "v0.1.9", "commit": {"sha": "old009"}},
+                {"name": "v0.1.10", "commit": {"sha": "old010"}},
+                {"name": "v0.3.0-rc1", "commit": {"sha": "rc001"}},
+            ],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "enhancement"}]}],
+        )
+        creates = [c for c in calls if c[:2] == ["release", "create"]]
+        self.assertEqual(creates, [["release", "create", "v0.2.0", "--target", sha, "--title", "v0.2.0", "--generate-notes"]])
+
+        # 4. Merged PR labeled ignore-for-release -> skipped
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.2.0", "commit": {"sha": "old020"}}],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "ignore-for-release"}]}],
+        )
+        self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
+
+        # 5. Open stacked PR with ignore-for-release does not suppress merged bug PR
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.2.0", "commit": {"sha": "old020"}}],
+            pulls=[
+                {"merged_at": None, "base": {"ref": "main"}, "merge_commit_sha": None, "labels": [{"name": "ignore-for-release"}]},
+                {"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "bug"}]},
+            ],
+        )
+        creates = [c for c in calls if c[:2] == ["release", "create"]]
+        self.assertEqual(creates, [["release", "create", "v0.2.1", "--target", sha, "--title", "v0.2.1", "--generate-notes"]])
+
+        # 6. Idempotent re-run when GITHUB_SHA is already tagged OR behind latest SemVer tag -> skipped
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.2.1", "commit": {"sha": sha}}],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": sha, "labels": [{"name": "bug"}]}],
+        )
+        self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
+
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha="older001",
+            tag_name="main",
+            tags=[{"name": "v0.2.1", "commit": {"sha": sha}}],
+            pulls=[{"merged_at": "2027-01-01T00:00:00Z", "base": {"ref": "main"}, "merge_commit_sha": "older001", "labels": [{"name": "bug"}]}],
+            compare_status="behind",
+        )
+        self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
+
+        # 7. Manual pre-release and stable tag pushes + manual-tag idempotency
+        calls = run_case(
+            github_ref="refs/tags/v1.0.0-rc1",
+            github_sha=sha,
+            tag_name="v1.0.0-rc1",
+            tags=[{"name": "v1.0.0-rc1", "commit": {"sha": sha}}],
+            pulls=[],
+        )
+        self.assertEqual(
+            [c for c in calls if c[:2] == ["release", "create"]],
+            [["release", "create", "v1.0.0-rc1", "--title", "v1.0.0-rc1", "--generate-notes", "--verify-tag", "--prerelease"]],
+        )
+
+        calls = run_case(
+            github_ref="refs/tags/v1.0.0",
+            github_sha=sha,
+            tag_name="v1.0.0",
+            tags=[{"name": "v1.0.0", "commit": {"sha": sha}}],
+            pulls=[],
+        )
+        self.assertEqual(
+            [c for c in calls if c[:2] == ["release", "create"]],
+            [["release", "create", "v1.0.0", "--title", "v1.0.0", "--generate-notes", "--verify-tag"]],
+        )
+
+        calls = run_case(
+            github_ref="refs/tags/v1.0.0",
+            github_sha=sha,
+            tag_name="v1.0.0",
+            tags=[{"name": "v1.0.0", "commit": {"sha": sha}}],
+            pulls=[],
+            existing_releases=["v1.0.0"],
+        )
+        self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
+
+        # 8. Fallback without PR labels: fix -> patch, feat(scope) -> minor, [skip release] -> skip
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.2.0", "commit": {"sha": "old020"}}],
+            pulls=[],
+            commit_message="fix: direct hotfix\n\nbody",
+        )
+        self.assertEqual(
+            [c for c in calls if c[:2] == ["release", "create"]],
+            [["release", "create", "v0.2.1", "--target", sha, "--title", "v0.2.1", "--generate-notes"]],
+        )
+
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.2.1", "commit": {"sha": "old021"}}],
+            pulls=[],
+            commit_message="feat(cli)!: breaking enhancement",
+        )
+        self.assertEqual(
+            [c for c in calls if c[:2] == ["release", "create"]],
+            [["release", "create", "v0.3.0", "--target", sha, "--title", "v0.3.0", "--generate-notes"]],
+        )
+
+        calls = run_case(
+            github_ref="refs/heads/main",
+            github_sha=sha,
+            tag_name="main",
+            tags=[{"name": "v0.3.0", "commit": {"sha": "old030"}}],
+            pulls=[],
+            commit_message="chore: sync docs [skip release]",
+        )
+        self.assertEqual([c for c in calls if c[:2] == ["release", "create"]], [])
 
     def test_wif_pool_and_provider_display_name_within_32_chars(self) -> None:
         resource_re = re.compile(

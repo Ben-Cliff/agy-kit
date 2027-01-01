@@ -2,9 +2,11 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v[0-9]*"
-  # Retry a tag whose release failed or was deleted: gh workflow run release.yml --ref v1.2.3
+  # Retry main or a tag whose release failed or was deleted: gh workflow run release.yml --ref main (or v1.2.3)
   workflow_dispatch:
 
 permissions:
@@ -19,26 +21,104 @@ jobs:
     #   steps:
     #     - uses: actions/checkout@v4
     #     - run: <TEST_COMMAND>
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     uses: ./.github/workflows/ci.yml
     secrets: inherit
 
   release:
     needs: verify
     runs-on: ubuntu-latest
+    concurrency:
+      group: release
+      cancel-in-progress: false
     permissions:
       contents: write
+      pull-requests: read
     steps:
       - name: Create GitHub Release with generated notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_SHA: ${{ github.sha }}
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            echo "Release $TAG_NAME already exists."
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+              echo "Release $TAG_NAME already exists."
+              exit 0
+            fi
+            flags=()
+            if [[ "$TAG_NAME" == *-* ]]; then
+              flags+=(--prerelease)
+            fi
+            gh release create "$TAG_NAME" --title "$TAG_NAME" --generate-notes --verify-tag "${flags[@]}"
             exit 0
           fi
-          flags=()
-          [[ "$TAG_NAME" == *-* ]] && flags+=(--prerelease)
-          gh release create "$TAG_NAME" --title "$TAG_NAME" --generate-notes --verify-tag "${flags[@]}"
+
+          tags_json="$(gh api --paginate --slurp "repos/$GH_REPO/tags?per_page=100" | jq 'flatten')"
+          existing_tag="$(jq -r --arg sha "$GITHUB_SHA" '
+            [.[] | select(.commit.sha == $sha and (.name | test("^v[0-9]"))) | .name] | first // empty
+          ' <<<"$tags_json")"
+          if [[ -n "$existing_tag" ]]; then
+            echo "Commit $GITHUB_SHA is already tagged as $existing_tag."
+            exit 0
+          fi
+
+          latest_semver="$(jq -r '
+            [ .[] | .name
+              | capture("^v(?<maj>[0-9]+)\\.(?<min>[0-9]+)\\.(?<pat>[0-9]+)$")
+              | [.maj, .min, .pat] | map(tonumber) ]
+            | sort | last
+            | if . == null then "" else "v\(.[0]).\(.[1]).\(.[2])" end
+          ' <<<"$tags_json")"
+          if [[ -n "$latest_semver" ]]; then
+            compare_status="$(gh api "repos/$GH_REPO/compare/${latest_semver}...${GITHUB_SHA}" --jq '.status')"
+            if [[ "$compare_status" == "behind" || "$compare_status" == "identical" ]]; then
+              echo "Commit $GITHUB_SHA is $compare_status $latest_semver; skipping."
+              exit 0
+            fi
+          fi
+
+          prs_json="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls")"
+          labels="$(jq -r --arg sha "$GITHUB_SHA" '
+            ([.[] | select(.merged_at != null and .base.ref == "main")]
+              | if any(.merge_commit_sha == $sha) then map(select(.merge_commit_sha == $sha)) else . end)
+            | [.[].labels[]?.name] | unique | .[]
+          ' <<<"$prs_json")"
+
+          if grep -qx 'ignore-for-release' <<<"$labels"; then
+            echo "Skipping release for ignore-for-release PR."
+            exit 0
+          fi
+
+          bump="patch"
+          if grep -qx 'enhancement' <<<"$labels"; then
+            bump="minor"
+          elif ! grep -Eqx 'bug|documentation|dependencies' <<<"$labels"; then
+            subject="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA" --jq '.commit.message | split("\n")[0]')"
+            if [[ "$subject" == *"[skip release]"* || "$subject" == *"[skip ci]"* ]]; then
+              echo "Skipping release per commit message."
+              exit 0
+            fi
+            if grep -Eq '^feat(\([^)]*\))?!?:' <<<"$subject"; then
+              bump="minor"
+            fi
+          fi
+
+          if [[ -z "$latest_semver" ]]; then
+            next_tag="v0.1.0"
+          else
+            IFS=. read -r maj min pat <<<"${latest_semver#v}"
+            if [[ "$bump" == "minor" ]]; then
+              next_tag="v${maj}.$((min + 1)).0"
+            else
+              next_tag="v${maj}.${min}.$((pat + 1))"
+            fi
+          fi
+
+          if gh release view "$next_tag" >/dev/null 2>&1; then
+            echo "Release $next_tag already exists."
+            exit 0
+          fi
+          gh release create "$next_tag" --target "$GITHUB_SHA" --title "$next_tag" --generate-notes
