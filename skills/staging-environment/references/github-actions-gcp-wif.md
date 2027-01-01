@@ -58,7 +58,8 @@ jobs:
           gcloud auth configure-docker "${GCP_REGION}-docker.pkg.dev" --quiet
           IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${APP_NAME}"
           TAG="${GITHUB_SHA::12}"
-          docker build -t "${IMAGE_BASE}:${TAG}" ./app
+          # Disable BuildKit OCI index attestations so AR's resolved digest matches Cloud Run's single-manifest digest.
+          docker build --provenance=false --sbom=false -t "${IMAGE_BASE}:${TAG}" ./app
           docker push "${IMAGE_BASE}:${TAG}"
           DIGEST="$(gcloud artifacts docker images describe "${IMAGE_BASE}:${TAG}" \
             --project="${GCP_PROJECT_ID}" \
@@ -93,7 +94,9 @@ jobs:
               t.get("percent") == 100 and (t.get("revisionName") == ready or t.get("latestRevision") is True)
               for t in traffic
           ), f"100% traffic not on {ready}: {traffic}"
-          print(ready, st["uri"])
+          url = st.get("url") or st.get("uri")
+          assert url, f"missing service url/uri in status: {sorted(st)}"
+          print(ready, url)
           ' <<<"${SVC_JSON}")
 
           REV_JSON="$(gcloud run revisions describe "${READY}" \
@@ -144,7 +147,8 @@ jobs:
           IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${APP_NAME}"
           gcloud artifacts docker tags add \
             "${{ needs.deploy-staging.outputs.image_uri }}" \
-            "${IMAGE_BASE}:prod" --quiet
+            "${IMAGE_BASE}:prod" \
+            --project="${GCP_PROJECT_ID}" --quiet
           gcloud run services update "${APP_NAME}" \
             --image="${{ needs.deploy-staging.outputs.image_uri }}" \
             --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet

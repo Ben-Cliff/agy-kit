@@ -488,6 +488,23 @@ class SkillFrontmatterTest(unittest.TestCase):
                     i = j
         self.assertGreater(checked_blocks, 0, "expected at least one WIF pool/provider display_name in skills/**/*.md")
 
+    def test_staging_workflow_disables_buildkit_attestations_and_reads_status_url(self) -> None:
+        staging_ref = (SKILLS / "staging-environment" / "references" / "github-actions-gcp-wif.md").read_text(
+            encoding="utf-8"
+        )
+        docker_build_lines = [line.strip() for line in staging_ref.splitlines() if "docker build " in line]
+        self.assertTrue(docker_build_lines, "expected a docker build command in github-actions-gcp-wif.md")
+        for line in docker_build_lines:
+            self.assertIn("--provenance=false", line)
+            self.assertIn("--sbom=false", line)
+        self.assertNotIn('st["uri"]', staging_ref)
+        self.assertNotIn("st['uri']", staging_ref)
+        self.assertIn('st.get("url") or st.get("uri")', staging_ref)
+        self.assertRegex(
+            staging_ref,
+            r"gcloud artifacts docker tags add\b[\s\S]*?--project=\"\$\{GCP_PROJECT_ID\}\"",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
