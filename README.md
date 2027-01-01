@@ -1,5 +1,9 @@
 # agy-kit
 
+[![CI](https://github.com/Ben-Cliff/agy-kit/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Ben-Cliff/agy-kit/actions/workflows/ci.yml)
+[![Release](https://github.com/Ben-Cliff/agy-kit/actions/workflows/release.yml/badge.svg)](https://github.com/Ben-Cliff/agy-kit/actions/workflows/release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/Ben-Cliff/agy-kit)](https://github.com/Ben-Cliff/agy-kit/releases)
+
 A small Google Antigravity (AGY) plugin for shipping changes with proof: write the smallest change, prove it on the running app, get a fresh-eyes review, and ship through a gated PR.
 
 ## Install
