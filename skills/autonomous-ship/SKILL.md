@@ -42,13 +42,18 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 - `verify-this` verdict `VERIFIED` and `ponytail-review` verdict `Ship`.
 - Within the diff limits and sensitive-path list defined in `scripts/merge-gate.py` of this plugin (`MAX_LANE_A_FILES`, `MAX_LANE_A_LINES`, `SENSITIVE_PATH_PATTERNS`). That file is the single source of truth; the hook recomputes these from git and will refuse if they're exceeded.
 - No paths the repo's `AGENTS.md` lists as human-review-only.
-- Any linked GitHub issue does not carry a `lane-b` label (which forces Lane B).
+- The linked GitHub issue does not carry a `lane-b` label (which forces Lane B).
 
 ## Step 5: Open PR (with Default Evidence)
 
-1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
-2. Build and attach PR evidence by default via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, any staging smoke digest/run summary, the review verdict, and the lane.
-3. **Lane B:** if tracked on a GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
+1. **Mandatory issue tracking:** Every PR requires a linked GitHub issue. If the user did not supply one, search open issues first; if none matches, create one via **`github-projects`** Playbook 5 and move it to `In Progress` when cutting the branch (fall back to repo-only `gh issue create` only when no Project v2 board/PAT is configured).
+2. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
+3. Open the PR with release-note label and **`pr-evidence`**:
+   - Pass `--label <enhancement|bug|documentation|dependencies>` on `gh pr create` (or `--add-label` on `gh pr edit`) matching `.github/release.yml` (`ignore-for-release` only for non-release housekeeping).
+   - Include `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) in the PR body, the `verify-this` baseline vs. treatment summary, any staging smoke digest/run summary, the review verdict, and the lane.
+   - **Consolidated / roll-up PRs:** carry forward every `Closes #<n>` line from all superseded PRs and issues so none remain open after merge.
+   - **UI screenshot gate:** `scripts/merge-gate.py` enforces `pr-assets` screenshot links on UI diffs at merge time; for non-visual refactors, include `screenshots-waived: <reason>` or `no-ui-change` in the PR body.
+4. **Lane B:** move the tracked GitHub Project item (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6) to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge
 
@@ -56,11 +61,11 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
    ```json
    {"headSha": "<git rev-parse HEAD>", "lane": "A"}
    ```
-2. Check CI with `gh pr checks`, then merge pinned to the verified commit so GitHub refuses if the PR head moved:
+2. Check CI with `gh pr checks`, then merge pinned to the verified commit so GitHub refuses if the PR head moved (`merge-gate.py` also checks `.github/release.yml` category labels and UI screenshot evidence):
    ```bash
    gh pr merge <pr-number> --squash --auto --delete-branch --match-head-commit <headSha>
    ```
-3. Once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), if the repo triggers `.github/workflows/deploy*.yml` on `main`, check that the `staging -> production` digest-promotion run passes (or note if awaiting an approval gate), then confirm or set any tracked GitHub Project item's `Status` to `Done`.
+3. Once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), if the repo triggers `.github/workflows/deploy*.yml` on `main`, check that the `staging -> production` digest-promotion run passes (or note if awaiting an approval gate), then confirm or set the tracked GitHub Project item's `Status` to `Done`.
 4. Report the PR URL, merge/promotion status, and follow-up risks in 2–3 lines.
 
 > The hook is an early warning, not the security boundary. `main` must be protected by GitHub branch protection (PR required, force-push blocked).

@@ -13,13 +13,53 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
 
 MAX_LANE_A_FILES = 5
 MAX_LANE_A_LINES = 250
+MAX_BODY_FILE_BYTES = 256 * 1024
 PROTECTED_BRANCHES = {"main", "master"}
+RELEASE_CATEGORY_LABELS = {"enhancement", "bug", "documentation", "dependencies", "ignore-for-release"}
+ISSUE_CLOSE_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:[\w.-]+/[\w.-]+)?#\d+",
+    re.IGNORECASE,
+)
+RAW_PR_CREATE_ENDPOINT_RE = re.compile(
+    r"(?:^|/)repos/[^/\s'\"]+/[^/\s'\"]+/pulls/?(?:[?#]|$)",
+    re.IGNORECASE,
+)
+RAW_PR_CREATE_CURL_URL_RE = re.compile(
+    r"^(?:https?://)?[^/\s'\"]+/repos/[^/\s'\"]+/[^/\s'\"]+/pulls/?(?:[?#]|$)",
+    re.IGNORECASE,
+)
+PR_CREATE_VALUE_FLAGS = {
+    "--title", "-t", "--base", "-B", "--head", "-H", "--assignee", "-a",
+    "--label", "-l", "--milestone", "-m", "--project", "-p", "--reviewer", "-r",
+    "--template", "-T", "--recover", "--body", "-b", "--body-file", "-F",
+}
+GH_API_VALUE_FLAGS = {
+    "-H", "--header", "-q", "--jq", "-t", "--template", "--cache",
+    "--hostname", "-p", "--preview", "-f", "--raw-field", "-F", "--field",
+    "--input", "-X", "--method",
+}
+GH_API_BODY_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
+CURL_VALUE_FLAGS = {
+    "-H", "--header", "-u", "--user", "-A", "--user-agent", "-e", "--referer",
+    "-b", "--cookie", "-c", "--cookie-jar", "-o", "--output", "-D", "--dump-header",
+    "-w", "--write-out", "-m", "--max-time", "--connect-timeout", "--resolve",
+    "--cacert", "--cert", "--key", "-x", "--proxy", "-T", "--upload-file",
+    "-K", "--config", "-d", "--data", "--data-raw", "--data-binary",
+    "--data-urlencode", "--data-ascii", "--json", "-F", "--form", "-X", "--request",
+    "--url",
+}
+CURL_DATA_FLAGS = {
+    "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+    "--data-ascii", "--json", "-F", "--form",
+}
+SHELL_INTERPRETERS = {"sh", "bash", "zsh", "dash"}
 GUARDRAIL_PATH_PATTERNS = (
     r"(^|/)hooks\.json$",
     r"(^|/)merge-gate\.py$",
@@ -246,23 +286,68 @@ def pr_ref_from_merge_args(args: list[str]) -> str | None:
     return None
 
 
-def pr_has_ui_evidence(pr_ref: str | None, repo_flags: list[str], cwd: str) -> tuple[bool, str]:
+def has_ui_evidence(body: str) -> bool:
+    has_img = bool(re.search(r"!\[[^\]]*\]\(https://[^)]*(?:pr-assets|/blob/[0-9a-f]{7,40}/pr-\d+/)[^)]*\)", body))
+    has_waiver = bool(re.search(r"(?:^|\s)(?:screenshots-waived:|no-ui-change\b)", body, re.IGNORECASE))
+    return has_img or has_waiver
+
+
+def pr_metadata_problems(
+    pr_ref: str | None,
+    repo_flags: list[str],
+    cwd: str,
+    ui_files: list[str],
+    check_labels: bool,
+) -> list[str]:
     cmd = ["gh", *repo_flags, "pr", "view"]
     if pr_ref:
         cmd.append(pr_ref)
-    cmd.extend(["--json", "body", "--jq", ".body"])
+    if check_labels:
+        cmd.extend(["--json", "body,labels"])
+    else:
+        cmd.extend(["--json", "body", "--jq", ".body"])
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=4, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"cannot verify PR screenshot evidence ({exc})"
+        if check_labels:
+            return [f"cannot verify PR metadata ({exc})"]
+        return [f"UI files changed ({', '.join(ui_files[:3])}): cannot verify PR screenshot evidence ({exc})"]
     if proc.returncode != 0:
-        return False, "cannot verify PR screenshot evidence via `gh pr view`"
-    body = proc.stdout or ""
-    has_img = bool(re.search(r"!\[[^\]]*\]\(https://[^)]*(?:pr-assets|/blob/[0-9a-f]{7,40}/pr-\d+/)[^)]*\)", body))
-    has_waiver = bool(re.search(r"(?:^|\s)(?:screenshots-waived:|no-ui-change\b)", body, re.IGNORECASE))
-    if has_img or has_waiver:
-        return True, ""
-    return False, "PR body is missing `pr-assets` screenshot links (run `pr-evidence`)"
+        if check_labels:
+            return ["cannot verify PR metadata via `gh pr view`"]
+        return [f"UI files changed ({', '.join(ui_files[:3])}): cannot verify PR screenshot evidence via `gh pr view`"]
+
+    problems: list[str] = []
+    if check_labels:
+        try:
+            data = json.loads(proc.stdout or "")
+        except json.JSONDecodeError:
+            return ["cannot verify PR metadata via `gh pr view` (invalid JSON)"]
+        if not isinstance(data, dict):
+            return ["cannot verify PR metadata via `gh pr view` (unexpected JSON)"]
+        body = data.get("body") if isinstance(data.get("body"), str) else ""
+        raw_labels = data.get("labels")
+        if not isinstance(raw_labels, list):
+            problems.append("cannot verify PR labels via `gh pr view`")
+        else:
+            names = {
+                str(item.get("name", "") if isinstance(item, dict) else item).strip().lower()
+                for item in raw_labels
+            }
+            if not (names & RELEASE_CATEGORY_LABELS):
+                problems.append(
+                    "PR is missing a release category label "
+                    "(enhancement, bug, documentation, dependencies, or ignore-for-release)"
+                )
+    else:
+        body = proc.stdout or ""
+
+    if ui_files and not has_ui_evidence(body):
+        problems.append(
+            f"UI files changed ({', '.join(ui_files[:3])}): "
+            "PR body is missing `pr-assets` screenshot links (run `pr-evidence`)"
+        )
+    return problems
 
 
 def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = None) -> tuple[str, str]:
@@ -294,10 +379,17 @@ def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = Non
             problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
         if sensitive:
             problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
-        if ui_files and not problems:
-            ok, reason = pr_has_ui_evidence(pr_ref_from_merge_args(args), repo_flags or [], root)
-            if not ok:
-                problems.append(f"UI files changed ({', '.join(ui_files[:3])}): {reason}")
+        need_labels = (Path(root) / ".github" / "release.yml").is_file()
+        if (ui_files or need_labels) and not problems:
+            problems.extend(
+                pr_metadata_problems(
+                    pr_ref_from_merge_args(args),
+                    repo_flags or [],
+                    root,
+                    ui_files=ui_files,
+                    check_labels=need_labels,
+                )
+            )
     if problems:
         return "force_ask", "Lane A gate needs human approval: " + "; ".join(problems)
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
@@ -319,6 +411,233 @@ def unwrapped_cmd(tokens: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
+def shell_script_arg(tokens: list[str]) -> str | None:
+    i = 0
+    while i < len(tokens):
+        if re.match(r"^[A-Za-z_]\w*=.*$", tokens[i]):
+            i += 1
+            continue
+        name = os.path.basename(tokens[i])
+        if name in SHELL_INTERPRETERS:
+            j = i + 1
+            while j < len(tokens) and tokens[j].startswith("-"):
+                opt = tokens[j]
+                if opt == "--":
+                    return None
+                if (opt.startswith("-") and not opt.startswith("--") and "c" in opt[1:]) or opt == "--command":
+                    return tokens[j + 1] if j + 1 < len(tokens) else None
+                j += 1
+            return None
+        if name in SHELL_WRAPPERS:
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                i += 2 if tokens[i] in WRAPPER_VALUE_FLAGS else 1
+            continue
+        return None
+    return None
+
+
+def command_segments(cmd: str, _depth: int = 0) -> list[list[str]]:
+    """Split a shell command preserving quotes and unwrapping `sh -c` scripts."""
+    if _depth > 4:
+        return []
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        lex.commenters = ""
+        tokens = list(lex)
+    except ValueError:
+        return segments(cmd)
+    out: list[list[str]] = []
+    cur: list[str] = []
+    seps = {";", "&&", "||", "|", "&", "\n", "(", ")"}
+    for tok in tokens:
+        if tok in seps:
+            if cur:
+                out.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        out.append(cur)
+    expanded: list[list[str]] = []
+    for seg in out:
+        expanded.append(seg)
+        script = shell_script_arg(seg)
+        if script:
+            expanded.extend(command_segments(script, _depth + 1))
+    return expanded
+
+
+def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
+    body_texts: list[str] = []
+    body_files: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            break
+        if arg in ("--body", "-b") and i + 1 < len(args):
+            body_texts.append(args[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--body="):
+            body_texts.append(arg.split("=", 1)[1])
+            i += 1
+            continue
+        if arg.startswith("-b") and len(arg) > 2:
+            body_texts.append(arg[2:])
+            i += 1
+            continue
+        if arg in ("--body-file", "-F") and i + 1 < len(args):
+            body_files.append(args[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--body-file="):
+            body_files.append(arg.split("=", 1)[1])
+            i += 1
+            continue
+        if arg.startswith("-F") and len(arg) > 2:
+            body_files.append(arg[2:])
+            i += 1
+            continue
+        if arg in PR_CREATE_VALUE_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        i += 1
+
+    for bf in body_files:
+        if bf == "-":
+            continue
+        path = Path(bf) if os.path.isabs(bf) else Path(cwd) / bf
+        if is_secret_path(bf) or is_secret_path(str(path)):
+            return "deny", f"Blocked reading secret file `{bf}`."
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError:
+            continue
+        if is_secret_path(str(resolved)):
+            return "deny", f"Blocked reading secret file `{bf}`."
+        try:
+            st = os.stat(resolved)
+            if stat.S_ISREG(st.st_mode):
+                with open(resolved, encoding="utf-8", errors="replace") as fh:
+                    body_texts.append(fh.read(MAX_BODY_FILE_BYTES))
+        except OSError:
+            continue
+
+    if any(ISSUE_CLOSE_RE.search(text) for text in body_texts):
+        return "allow", ""
+    return (
+        "force_ask",
+        "PR is missing a closing issue reference (`Closes #<n>`). Create or link an issue via `github-projects` (`Closes #<n>`) or get human approval.",
+    )
+
+
+def gh_api_creates_pr(args: list[str]) -> bool:
+    explicit: str | None = None
+    has_body = False
+    has_pulls_target = False
+    end_flags = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if not end_flags and arg == "--":
+            end_flags = True
+            i += 1
+            continue
+        if not end_flags and arg in ("-X", "--method") and i + 1 < len(args):
+            explicit = args[i + 1].upper()
+            i += 2
+            continue
+        if not end_flags and arg.startswith("--method="):
+            explicit = arg.split("=", 1)[1].upper()
+            i += 1
+            continue
+        if not end_flags and arg.startswith("-X") and len(arg) > 2:
+            explicit = arg[2:].upper()
+            i += 1
+            continue
+        if not end_flags and (
+            arg in GH_API_BODY_FLAGS
+            or any(arg.startswith(f + "=") for f in GH_API_BODY_FLAGS if f.startswith("--"))
+            or (len(arg) > 2 and arg[:2] in ("-f", "-F"))
+        ):
+            has_body = True
+            i += 2 if arg in GH_API_BODY_FLAGS else 1
+            continue
+        if not end_flags and arg in GH_API_VALUE_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        if not end_flags and arg.startswith("-"):
+            i += 1
+            continue
+        if RAW_PR_CREATE_ENDPOINT_RE.search(arg):
+            has_pulls_target = True
+        i += 1
+    return has_pulls_target and (explicit == "POST" or (explicit is None and has_body))
+
+
+def curl_creates_pr(args: list[str]) -> bool:
+    explicit: str | None = None
+    has_data = False
+    has_get = False
+    has_pulls_target = False
+    end_flags = False
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if not end_flags and arg == "--":
+            end_flags = True
+            i += 1
+            continue
+        if not end_flags and arg in ("-X", "--request") and i + 1 < len(args):
+            explicit = args[i + 1].upper()
+            i += 2
+            continue
+        if not end_flags and arg.startswith("--request="):
+            explicit = arg.split("=", 1)[1].upper()
+            i += 1
+            continue
+        if not end_flags and arg.startswith("-X") and len(arg) > 2:
+            explicit = arg[2:].upper()
+            i += 1
+            continue
+        if not end_flags and arg in ("-G", "--get"):
+            has_get = True
+            i += 1
+            continue
+        if not end_flags and arg == "--url" and i + 1 < len(args):
+            if RAW_PR_CREATE_CURL_URL_RE.search(args[i + 1]):
+                has_pulls_target = True
+            i += 2
+            continue
+        if not end_flags and arg.startswith("--url="):
+            if RAW_PR_CREATE_CURL_URL_RE.search(arg.split("=", 1)[1]):
+                has_pulls_target = True
+            i += 1
+            continue
+        if not end_flags and (
+            arg in CURL_DATA_FLAGS
+            or any(arg.startswith(f + "=") for f in CURL_DATA_FLAGS if f.startswith("--"))
+            or (len(arg) > 2 and arg[:2] in ("-d", "-F"))
+        ):
+            has_data = True
+            i += 2 if arg in CURL_DATA_FLAGS else 1
+            continue
+        if not end_flags and arg in CURL_VALUE_FLAGS and i + 1 < len(args):
+            i += 2
+            continue
+        if not end_flags and arg.startswith("-"):
+            i += 1
+            continue
+        if RAW_PR_CREATE_CURL_URL_RE.search(arg):
+            has_pulls_target = True
+        i += 1
+    return has_pulls_target and (explicit == "POST" or (explicit is None and has_data and not has_get))
+
+
 def check_run_command(args: dict, cwd: str) -> None:
     cmd = str(args.get("CommandLine") or "")
     effective_cwd = str(args.get("Cwd") or cwd)
@@ -334,10 +653,13 @@ def check_run_command(args: dict, cwd: str) -> None:
         cmd_name, cmd_args = unwrapped_cmd(tokens)
         if cmd_name in SHELL_READ_CMDS:
             for tok in cmd_args:
-                if not tok.startswith("-") and is_secret_path(tok):
-                    emit("deny", f"Blocked reading secret file `{tok}`.")
+                cand = tok.removeprefix("@") if cmd_name == "curl" else tok
+                if not tok.startswith("-") and is_secret_path(cand):
+                    emit("deny", f"Blocked reading secret file `{cand}`.")
                 if "=" in tok and not tok.startswith("/"):
                     val = tok.split("=", 1)[1]
+                    if cmd_name == "curl":
+                        val = val.removeprefix("@")
                     if is_secret_path(val):
                         emit("deny", f"Blocked reading secret file `{val}`.")
         sub = git_subcommand(tokens, effective_cwd)
@@ -351,13 +673,27 @@ def check_run_command(args: dict, cwd: str) -> None:
                     emit("deny", reason)
                 if ("--force" in sub[1] or "-f" in sub[1]) and "--force-with-lease" not in sub[1]:
                     emit("force_ask", "Force-pushing without `--force-with-lease` requires human approval.")
-        gh_args = gh_subcommand(tokens)
-        if gh_args[:2] == ["pr", "merge"]:
-            emit(*merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(tokens)))
-        if gh_args[:1] == ["api"] and re.search(
-            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
-        ):
-            emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
+
+    for tokens in command_segments(cmd):
+        cmd_name, cmd_args = unwrapped_cmd(tokens)
+        if cmd_name == "gh":
+            gh_tokens = ["gh", *cmd_args]
+            gh_args = gh_subcommand(gh_tokens)
+            if gh_args[:2] == ["pr", "create"]:
+                decision, reason = pr_create_decision(gh_args[2:], effective_cwd)
+                if decision != "allow":
+                    emit(decision, reason)
+            if gh_args[:2] == ["pr", "merge"]:
+                emit(*merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(gh_tokens)))
+            if gh_args[:1] == ["api"]:
+                if re.search(
+                    r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
+                ):
+                    emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
+                if gh_api_creates_pr(gh_args[1:]):
+                    emit("force_ask", "Creating a PR via `gh api` bypasses the issue-link gate; use `gh pr create`.")
+        elif cmd_name == "curl" and curl_creates_pr(cmd_args):
+            emit("force_ask", "Creating a PR via `curl` bypasses the issue-link gate; use `gh pr create`.")
     emit("allow")
 
 

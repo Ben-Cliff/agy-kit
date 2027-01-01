@@ -64,6 +64,50 @@ class SkillFrontmatterTest(unittest.TestCase):
                 with self.subTest(source=str(md_path.relative_to(ROOT)), snippet=idx):
                     compile(textwrap.dedent(snippet), f"{md_path.name}#py-{idx}", "exec")
 
+    def test_mandatory_issue_and_pr_regiment_enforced(self) -> None:
+        rules_text = (ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("github-projects", rules_text)
+        self.assertRegex(rules_text, r"(?i)tracked issue|Closes #<n>")
+        self.assertRegex(rules_text, r"(?i)branch")
+
+        auto_ship = (SKILLS / "autonomous-ship" / "SKILL.md").read_text(encoding="utf-8")
+        pr_ev = (SKILLS / "pr-evidence" / "SKILL.md").read_text(encoding="utf-8")
+        for label, text in (("autonomous-ship", auto_ship), ("pr-evidence", pr_ev)):
+            with self.subTest(skill=label):
+                self.assertIn("--label", text)
+                self.assertIn("Closes #<n>", text)
+                self.assertIn("pr-assets", text)
+                self.assertIn("screenshots-waived:", text)
+                self.assertIn("no-ui-change", text)
+        self.assertRegex(auto_ship, r"(?i)consolidated|roll-up")
+        self.assertRegex(auto_ship, r"(?i)superseded")
+
+        sdlc = (SKILLS / "github-sdlc-defaults" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("autonomous-ship", sdlc)
+        self.assertIn("pr-evidence", sdlc)
+
+        checked_files = [
+            ROOT / "rules" / "AGENTS.md",
+            ROOT / "README.md",
+            ROOT / "templates" / "PROMPT_TEMPLATE.md",
+            SKILLS / "agy-kit" / "SKILL.md",
+            SKILLS / "autonomous-ship" / "SKILL.md",
+            SKILLS / "pr-evidence" / "SKILL.md",
+            SKILLS / "github-projects" / "SKILL.md",
+            SKILLS / "github-sdlc-defaults" / "SKILL.md",
+        ]
+        forbidden = (
+            "when untracked",
+            "Board sync (optional)",
+            "Board state (if applicable)",
+            "Tracking issue (optional)",
+        )
+        for path in checked_files:
+            content = path.read_text(encoding="utf-8")
+            for phrase in forbidden:
+                with self.subTest(file=str(path.relative_to(ROOT)), phrase=phrase):
+                    self.assertNotIn(phrase, content)
+
 
 if __name__ == "__main__":
     unittest.main()
