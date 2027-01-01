@@ -46,9 +46,10 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
 
 ## Step 5: Open PR (with Default Evidence)
 
-1. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
-2. Build and attach PR evidence by default via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`) when finishing a tracked issue, the `verify-this` baseline vs. treatment summary, any staging smoke digest/run summary, the review verdict, and the lane.
-3. **Lane B:** if tracked on a GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), move the item to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
+1. Ensure a linked GitHub issue exists before opening the PR: if none exists, create a board-ready issue via **`github-projects`** Playbook 5 and move it to `In Progress` (fall back to repo-only `gh issue create` only when no Project v2 board/PAT is configured). Consolidated PRs must carry forward every `Closes #<n>` line from superseded PRs.
+2. Push the feature branch (never `main`/`master`): `git push -u origin <branch>`.
+3. Build and attach PR evidence via **`pr-evidence`**, including `Closes #<n>` (or `Closes <owner>/<repo>#<n>`), the `verify-this` baseline vs. treatment summary, any staging smoke digest/run summary, the review verdict, and the lane. Pass `--label <enhancement|bug|documentation|dependencies>` (matching `.github/release.yml`, plus `--label lane-b` for Lane B issues) on `gh pr create`. `scripts/merge-gate.py` enforces closing refs on `gh pr create` and release-note category labels on `gh pr merge`.
+4. **Lane B:** move the issue on the GitHub Project (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6) to `In Review (PR)`, then stop and return the PR URL for human review. No receipt.
 
 ## Step 6: Lane A Only — Receipt and Pinned Merge
 
@@ -60,7 +61,7 @@ Default to **Lane B (human review)**. Lane A (autonomous merge) requires **all**
    ```bash
    gh pr merge <pr-number> --squash --auto --delete-branch --match-head-commit <headSha>
    ```
-3. Once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), if the repo triggers `.github/workflows/deploy*.yml` on `main`, check that the `staging -> production` digest-promotion run passes (or note if awaiting an approval gate), then confirm or set any tracked GitHub Project item's `Status` to `Done`.
+3. Once `gh pr view <pr-number> --json state --jq .state` is `MERGED` (not merely queued by `--auto`), if the repo triggers `.github/workflows/deploy*.yml` on `main`, check that the `staging -> production` digest-promotion run passes (or note if awaiting an approval gate), then confirm or set the GitHub Project item's `Status` to `Done`.
 4. Report the PR URL, merge/promotion status, and follow-up risks in 2–3 lines.
 
 > The hook is an early warning, not the security boundary. `main` must be protected by GitHub branch protection (PR required, force-push blocked).

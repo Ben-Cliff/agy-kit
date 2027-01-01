@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +41,12 @@ SENSITIVE_PATH_PATTERNS = (
 )
 UI_PATH_RE = re.compile(r"\.(?:html?|css|scss|sass|less|jsx|tsx|vue|svelte|m?js)$", re.IGNORECASE)
 UI_IGNORE_RE = re.compile(r"(?:^|/)(?:tests?/|__tests__/|test_[^/]*$)|(?:\.(?:test|spec|config)\.[^/]+$)", re.IGNORECASE)
+ISSUE_CLOSE_RE = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+(?:[\w.-]+/[\w.-]+)?#\d+\b",
+    re.IGNORECASE,
+)
+RAW_PR_CREATE_PATH_RE = re.compile(r"(?:^/?|https?://[^\s/]+/)repos/[^/\s]+/[^/\s]+/pulls/?(?:\?.*)?$")
+DEFAULT_RELEASE_LABELS = {"enhancement", "bug", "documentation", "dependencies", "ignore-for-release"}
 SECRET_FILE_RE = re.compile(
     r"(^|/)\.env(\.(?!example$|template$|sample$)[^/\s]+)?$"
     r"|(^|/)\.(ssh|aws|gnupg)(/|$)"
@@ -56,8 +63,10 @@ SHELL_READ_CMDS = {
     "base64", "cp", "dd", "mv", "tee", "strings", "xxd", "od",
     "python", "python3", "node", "ruby", "perl", "jq", "yq", "curl", "wget",
 }
-SHELL_WRAPPERS = {"env", "command", "sudo", "nice", "nohup", "time", "xargs", "sh", "bash", "zsh", "dash"}
+SHELL_BINARIES = {"sh", "bash", "zsh", "dash"}
+SHELL_WRAPPERS = {"env", "command", "sudo", "nice", "nohup", "time", "xargs", *SHELL_BINARIES}
 WRAPPER_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-g", "-p", "-n", "--adjustment", "-I", "-L", "-P"}
+MAX_BODY_FILE_BYTES = 262_144
 RECEIPT = Path(".git") / "agy-verify-receipt.json"
 
 
@@ -87,6 +96,98 @@ def segments(cmd: str) -> list[list[str]]:
             tokens = part.split()
         if tokens:
             out.append(tokens)
+    return out
+
+
+SHELL_VALUE_FLAGS = {"-o", "-O", "--rcfile", "--init-file"}
+
+
+def _extract_substitutions(cmd: str) -> list[str]:
+    """Extract inner command text from `$(...)` and backtick substitutions."""
+    found: list[str] = []
+    i = 0
+    n = len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == "`":
+            end = cmd.find("`", i + 1)
+            if end != -1:
+                found.append(cmd[i + 1 : end])
+                i = end + 1
+                continue
+        elif ch == "$" and i + 1 < n and cmd[i + 1] == "(":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if cmd[j] == "\\":
+                    j += 2
+                    continue
+                if cmd[j] == "(":
+                    depth += 1
+                elif cmd[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth == 0:
+                found.append(cmd[i + 2 : j - 1])
+                i = j
+                continue
+        i += 1
+    return found
+
+
+def shell_commands(cmd: str, depth: int = 0) -> list[list[str]]:
+    """Split a shell command line into argv lists, preserving quotes and expanding wrappers/substitutions."""
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";|&\n()`")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        return segments(cmd)
+    cmds, cur = [], []
+    for tok in toks:
+        if tok and set(tok) <= {";", "|", "&", "\n", "(", ")", "`"}:
+            if cur:
+                cmds.append(cur)
+                cur = []
+        else:
+            cur.append(tok)
+    if cur:
+        cmds.append(cur)
+    if depth >= 4:
+        return cmds
+    out: list[list[str]] = []
+    for inner in _extract_substitutions(cmd):
+        out.extend(shell_commands(inner, depth + 1))
+    non_shell_wrappers = SHELL_WRAPPERS - SHELL_BINARIES
+    for tokens in cmds:
+        i = 0
+        while i < len(tokens):
+            if re.match(r"^[A-Za-z_]\w*=.*$", tokens[i]):
+                i += 1
+                continue
+            if os.path.basename(tokens[i]) in non_shell_wrappers:
+                i += 1
+                while i < len(tokens) and tokens[i].startswith("-"):
+                    i += 2 if tokens[i] in WRAPPER_VALUE_FLAGS else 1
+                continue
+            break
+        if i < len(tokens) and os.path.basename(tokens[i]) in SHELL_BINARIES:
+            j = i + 1
+            while j < len(tokens) and tokens[j].startswith("-"):
+                flag = tokens[j]
+                if flag in SHELL_VALUE_FLAGS:
+                    j += 2
+                    continue
+                if flag == "-c" or (not flag.startswith("--") and "c" in flag[1:]):
+                    if j + 1 < len(tokens):
+                        out.extend(shell_commands(tokens[j + 1], depth + 1))
+                    break
+                j += 1
+        out.append(tokens)
     return out
 
 
@@ -246,23 +347,234 @@ def pr_ref_from_merge_args(args: list[str]) -> str | None:
     return None
 
 
-def pr_has_ui_evidence(pr_ref: str | None, repo_flags: list[str], cwd: str) -> tuple[bool, str]:
+def release_category_labels(release_yml: Path) -> set[str] | None:
+    """Extract non-wildcard label names from `.github/release.yml`, or `None` if wildcard-only."""
+    try:
+        text = release_yml.read_text(encoding="utf-8")
+    except OSError:
+        return set(DEFAULT_RELEASE_LABELS)
+    labels: set[str] = set()
+    saw_wildcard = False
+    in_labels = False
+    label_indent = 0
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        stripped = line.strip()
+        if stripped.startswith("labels:"):
+            rest = stripped.split(":", 1)[1].strip()
+            if rest.startswith("[") and rest.endswith("]"):
+                for item in rest[1:-1].split(","):
+                    val = item.strip().strip("\"'")
+                    if val == "*":
+                        saw_wildcard = True
+                    elif val:
+                        labels.add(val)
+                in_labels = False
+            else:
+                in_labels = True
+                label_indent = indent
+            continue
+        if in_labels:
+            if stripped.startswith("-") and indent >= label_indent:
+                val = stripped[1:].strip().strip("\"'")
+                if val == "*":
+                    saw_wildcard = True
+                elif val:
+                    labels.add(val)
+            elif indent <= label_indent:
+                in_labels = False
+    if not labels and saw_wildcard:
+        return None
+    return labels or set(DEFAULT_RELEASE_LABELS)
+
+
+def pr_metadata_problems(
+    pr_ref: str | None,
+    repo_flags: list[str],
+    cwd: str,
+    ui_files: list[str],
+    valid_labels: set[str] | None,
+) -> list[str]:
     cmd = ["gh", *repo_flags, "pr", "view"]
     if pr_ref:
         cmd.append(pr_ref)
-    cmd.extend(["--json", "body", "--jq", ".body"])
+    cmd.extend(["--json", "body,labels"])
     try:
         proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=4, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"cannot verify PR screenshot evidence ({exc})"
+        return [f"cannot verify PR metadata ({exc})"]
     if proc.returncode != 0:
-        return False, "cannot verify PR screenshot evidence via `gh pr view`"
-    body = proc.stdout or ""
-    has_img = bool(re.search(r"!\[[^\]]*\]\(https://[^)]*(?:pr-assets|/blob/[0-9a-f]{7,40}/pr-\d+/)[^)]*\)", body))
-    has_waiver = bool(re.search(r"(?:^|\s)(?:screenshots-waived:|no-ui-change\b)", body, re.IGNORECASE))
-    if has_img or has_waiver:
-        return True, ""
-    return False, "PR body is missing `pr-assets` screenshot links (run `pr-evidence`)"
+        return ["cannot verify PR metadata via `gh pr view`"]
+    try:
+        data = json.loads(proc.stdout or "")
+    except json.JSONDecodeError:
+        return ["cannot parse PR metadata JSON from `gh pr view`"]
+    if not isinstance(data, dict):
+        return ["cannot parse PR metadata JSON from `gh pr view`"]
+
+    problems: list[str] = []
+    if ui_files:
+        body = str(data.get("body") or "")
+        has_img = bool(re.search(r"!\[[^\]]*\]\(https://[^)]*(?:pr-assets|/blob/[0-9a-f]{7,40}/pr-\d+/)[^)]*\)", body))
+        has_waiver = bool(re.search(r"(?:^|\s)(?:screenshots-waived:|no-ui-change\b)", body, re.IGNORECASE))
+        if not (has_img or has_waiver):
+            problems.append(
+                f"UI files changed ({', '.join(ui_files[:3])}): PR body is missing `pr-assets` screenshot links (run `pr-evidence`)"
+            )
+    if valid_labels is not None:
+        names = {
+            str(lbl.get("name"))
+            for lbl in (data.get("labels") or [])
+            if isinstance(lbl, dict) and lbl.get("name")
+        }
+        if not (names & valid_labels):
+            choices = ", ".join(sorted(valid_labels))
+            problems.append(f"PR is missing a `.github/release.yml` category label ({choices})")
+    return problems
+
+
+def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
+    if "-h" in args or "--help" in args:
+        return "allow", "gh pr create help"
+    body_text: str | None = None
+    body_file: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("--body", "-b") and i + 1 < len(args):
+            body_text = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith(("--body=", "-b=")):
+            body_text = arg.split("=", 1)[1]
+        elif arg.startswith("-b") and len(arg) > 2:
+            body_text = arg[2:]
+        elif arg in ("--body-file", "-F") and i + 1 < len(args):
+            body_file = args[i + 1]
+            i += 2
+            continue
+        elif arg.startswith(("--body-file=", "-F=")):
+            body_file = arg.split("=", 1)[1]
+        elif arg.startswith("-F") and len(arg) > 2:
+            body_file = arg[2:]
+        i += 1
+
+    if body_file is not None:
+        if body_file == "-":
+            return (
+                "force_ask",
+                (
+                    "Cannot inspect `--body-file -` (stdin) for a closing issue reference (`Closes #<n>`). "
+                    "Write the PR body to a regular file or pass `--body`."
+                ),
+            )
+        expanded = os.path.expanduser(body_file)
+        path = Path(expanded) if os.path.isabs(expanded) else Path(cwd) / expanded
+        if is_secret_path(body_file) or is_secret_path(str(path)) or (
+            path.exists() and is_secret_path(str(path.resolve()))
+        ):
+            return "deny", f"Blocked reading secret file `{body_file}` via `--body-file`."
+        try:
+            st = path.stat()
+            if stat.S_ISREG(st.st_mode):
+                with path.open("r", encoding="utf-8", errors="replace") as fh:
+                    content = fh.read(MAX_BODY_FILE_BYTES)
+                if ISSUE_CLOSE_RE.search(content):
+                    return "allow", "Closing GitHub issue reference verified in `--body-file`."
+        except OSError:
+            pass
+    elif body_text is not None and ISSUE_CLOSE_RE.search(body_text):
+        return "allow", "Closing GitHub issue reference verified in `--body`."
+
+    return (
+        "force_ask",
+        (
+            "PR creation requires a closing GitHub issue reference (`Closes #<n>` or `Closes <owner>/<repo>#<n>`) "
+            "in `--body` or `--body-file`. Create/link a board-ready issue via `github-projects` Playbook 5 "
+            "(do not rely on `--fill` alone), or request human approval."
+        ),
+    )
+
+
+def is_raw_pr_create(cmd_name: str, cmd_args: list[str], gh_args: list[str]) -> bool:
+    if cmd_name == "gh":
+        if "createPullRequest" in " ".join(gh_args):
+            return True
+        api_args = gh_args[1:]
+        has_path = False
+        method: str | None = None
+        has_body_flag = False
+        i = 0
+        while i < len(api_args):
+            arg = api_args[i]
+            if arg in ("-X", "--method") and i + 1 < len(api_args):
+                method = api_args[i + 1]
+                i += 2
+                continue
+            if arg.startswith("--method="):
+                method = arg.split("=", 1)[1]
+            elif arg.startswith("-X") and len(arg) > 2:
+                method = arg[2:]
+            elif arg in ("-f", "-F", "--field", "--raw-field", "--input") and i + 1 < len(api_args):
+                has_body_flag = True
+                i += 2
+                continue
+            elif arg.startswith(("--field=", "--raw-field=", "--input=", "-f=", "-F=")) or (
+                arg.startswith(("-f", "-F")) and len(arg) > 2
+            ):
+                has_body_flag = True
+            elif not arg.startswith("-") and RAW_PR_CREATE_PATH_RE.search(arg):
+                has_path = True
+            i += 1
+        is_post = method.upper() == "POST" if method is not None else has_body_flag
+        return has_path and is_post
+
+    if cmd_name == "curl":
+        has_path = False
+        method = None
+        has_get = False
+        has_data_flag = False
+        i = 0
+        while i < len(cmd_args):
+            arg = cmd_args[i]
+            if arg in ("-X", "--request") and i + 1 < len(cmd_args):
+                method = cmd_args[i + 1]
+                i += 2
+                continue
+            if arg.startswith("--request="):
+                method = arg.split("=", 1)[1]
+            elif arg.startswith("-X") and len(arg) > 2:
+                method = arg[2:]
+            elif arg == "--url" and i + 1 < len(cmd_args):
+                url = cmd_args[i + 1]
+                if re.match(r"^https?://", url) and RAW_PR_CREATE_PATH_RE.search(url):
+                    has_path = True
+                i += 2
+                continue
+            elif arg.startswith("--url="):
+                url = arg.split("=", 1)[1]
+                if re.match(r"^https?://", url) and RAW_PR_CREATE_PATH_RE.search(url):
+                    has_path = True
+            elif arg in ("-G", "--get"):
+                has_get = True
+            elif arg in ("-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json") and i + 1 < len(cmd_args):
+                has_data_flag = True
+                i += 2
+                continue
+            elif arg.startswith(("--data=", "--data-raw=", "--data-binary=", "--data-urlencode=", "--json=", "-d=")) or (
+                arg.startswith("-d") and len(arg) > 2
+            ):
+                has_data_flag = True
+            elif not arg.startswith("-") and re.match(r"^https?://", arg) and RAW_PR_CREATE_PATH_RE.search(arg):
+                has_path = True
+            i += 1
+        is_post = method.upper() == "POST" if method is not None else (not has_get and has_data_flag)
+        return has_path and is_post
+
+    return False
 
 
 def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = None) -> tuple[str, str]:
@@ -294,10 +606,19 @@ def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = Non
             problems.append(f"{lines} lines changed (limit {MAX_LANE_A_LINES})")
         if sensitive:
             problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
-        if ui_files and not problems:
-            ok, reason = pr_has_ui_evidence(pr_ref_from_merge_args(args), repo_flags or [], root)
-            if not ok:
-                problems.append(f"UI files changed ({', '.join(ui_files[:3])}): {reason}")
+        if not problems:
+            release_yml = Path(root) / ".github" / "release.yml"
+            valid_labels = release_category_labels(release_yml) if release_yml.is_file() else None
+            if ui_files or valid_labels is not None:
+                problems.extend(
+                    pr_metadata_problems(
+                        pr_ref_from_merge_args(args),
+                        repo_flags or [],
+                        root,
+                        ui_files,
+                        valid_labels,
+                    )
+                )
     if problems:
         return "force_ask", "Lane A gate needs human approval: " + "; ".join(problems)
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
@@ -322,6 +643,7 @@ def unwrapped_cmd(tokens: list[str]) -> tuple[str, list[str]]:
 def check_run_command(args: dict, cwd: str) -> None:
     cmd = str(args.get("CommandLine") or "")
     effective_cwd = str(args.get("Cwd") or cwd)
+    ask_reason: str | None = None
 
     for tokens in segments(cmd):
         prev_redir = False
@@ -350,14 +672,35 @@ def check_run_command(args: dict, cwd: str) -> None:
                 if reason:
                     emit("deny", reason)
                 if ("--force" in sub[1] or "-f" in sub[1]) and "--force-with-lease" not in sub[1]:
-                    emit("force_ask", "Force-pushing without `--force-with-lease` requires human approval.")
-        gh_args = gh_subcommand(tokens)
-        if gh_args[:2] == ["pr", "merge"]:
-            emit(*merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(tokens)))
-        if gh_args[:1] == ["api"] and re.search(
-            r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
-        ):
-            emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
+                    ask_reason = ask_reason or "Force-pushing without `--force-with-lease` requires human approval."
+
+    for tokens in shell_commands(cmd):
+        cmd_name, cmd_args = unwrapped_cmd(tokens)
+        if cmd_name == "gh":
+            gh_tokens = ["gh", *cmd_args]
+            gh_args = gh_subcommand(gh_tokens)
+            if gh_args[:2] == ["pr", "create"]:
+                decision, reason = pr_create_decision(gh_args[2:], effective_cwd)
+                if decision == "deny":
+                    emit("deny", reason)
+                if decision == "force_ask":
+                    ask_reason = ask_reason or reason
+            elif gh_args[:2] == ["pr", "merge"]:
+                decision, reason = merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(gh_tokens))
+                if decision == "force_ask":
+                    ask_reason = ask_reason or reason
+            elif gh_args[:1] == ["api"]:
+                if re.search(
+                    r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
+                ):
+                    ask_reason = ask_reason or "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`."
+                if is_raw_pr_create("gh", cmd_args, gh_args):
+                    ask_reason = ask_reason or "Creating a PR via `gh api` bypasses the closing-issue gate; use `gh pr create`."
+        elif cmd_name == "curl" and is_raw_pr_create("curl", cmd_args, []):
+            ask_reason = ask_reason or "Creating a PR via `curl` bypasses the closing-issue gate; use `gh pr create`."
+
+    if ask_reason:
+        emit("force_ask", ask_reason)
     emit("allow")
 
 

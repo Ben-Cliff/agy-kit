@@ -176,7 +176,7 @@ class MergeGateTest(unittest.TestCase):
 
         for cmd in (
             'git commit -m "fix .env and terraform.tfstate"',
-            'gh pr create --body "checks .env and prod.tfvars"',
+            'gh pr create --body "Closes #1 checks .env and prod.tfvars"',
             "git rm --cached .env",
             "echo .env",
         ):
@@ -211,13 +211,23 @@ class MergeGateTest(unittest.TestCase):
         self.assertEqual(res["decision"], "force_ask")
         self.assertIn("branch diff", res["reason"])
 
-    def _run_with_fake_gh(self, body: str) -> dict[str, str]:
+    def _run_with_fake_gh(
+        self, output: str, exit_code: int = 0, call_log: Path | None = None
+    ) -> dict[str, str]:
+        import os
+
         bin_dir = self.repo / ".fake-bin"
         bin_dir.mkdir(exist_ok=True)
         gh_bin = bin_dir / "gh"
-        gh_bin.write_text(f"#!/usr/bin/env python3\nimport sys\nprint({body!r})\n")
+        log_stmt = (
+            f"open({str(call_log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+            if call_log
+            else ""
+        )
+        gh_bin.write_text(
+            f"#!/usr/bin/env python3\nimport sys\n{log_stmt}print({output!r})\nsys.exit({exit_code})\n"
+        )
         gh_bin.chmod(0o755)
-        import os
         env = dict(os.environ)
         env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
         payload = {"cwd": str(self.repo), "toolCall": {"name": "run_command", "args": {"CommandLine": self.merge}}}
@@ -235,16 +245,16 @@ class MergeGateTest(unittest.TestCase):
         self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
         self.receipt()
 
-        missing = self._run_with_fake_gh("## Summary\n- updated heading\n")
+        missing = self._run_with_fake_gh(json.dumps({"body": "## Summary\n- updated heading\n"}))
         self.assertEqual(missing["decision"], "force_ask")
         self.assertIn("pr-assets", missing["reason"])
 
         with_img = self._run_with_fake_gh(
-            "## Screenshots\n![Updated](https://github.com/o/r/blob/abc1234/pr-12/home.png?raw=true)\n"
+            json.dumps({"body": "## Screenshots\n![Updated](https://github.com/o/r/blob/abc1234/pr-12/home.png?raw=true)\n"})
         )
         self.assertEqual(with_img["decision"], "allow")
 
-        waived = self._run_with_fake_gh("screenshots-waived: whitespace only\n")
+        waived = self._run_with_fake_gh(json.dumps({"body": "screenshots-waived: whitespace only\n"}))
         self.assertEqual(waived["decision"], "allow")
 
     def test_ui_test_files_do_not_require_screenshots(self) -> None:
@@ -255,6 +265,140 @@ class MergeGateTest(unittest.TestCase):
         self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
         self.receipt()
         self.assertEqual(self.decision(self.merge), "allow")
+
+    def test_pr_create_requires_closing_issue_reference(self) -> None:
+        with_ref = self.repo / "pr_body_ok.md"
+        with_ref.write_text("Summary\n\nCloses #42\n")
+        rel_ref = "pr_body_rel.md"
+        (self.repo / rel_ref).write_text("Summary\n\nFixes o/r#9\n")
+        no_ref = self.repo / "pr_body_missing.md"
+        no_ref.write_text("Summary\n\nSee #42\n")
+
+        for cmd in (
+            'gh pr create --title "feat" --body "Closes #42"',
+            'gh pr create -b "Fixes Ben-Cliff/agy-kit#15"',
+            'gh pr create -b"Closes #42"',
+            'gh -R Ben-Cliff/agy-kit pr create --body="Resolves #7"',
+            'gh pr create --body "Summary; details\n\nCloses #42"',
+            f'gh pr create --body-file "{with_ref}"',
+            f"gh pr create -F {rel_ref}",
+            "gh pr create --help",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+        for cmd in (
+            'gh pr create --title "Closes #42" --body "no ref here"',
+            'gh pr create --title "feat" --body "See #42"',
+            "gh pr create --fill",
+            "gh pr create --fill-first",
+            "gh pr create --fill-verbose",
+            "gh pr create --body-file -",
+            f'gh pr create --body-file "{no_ref}"',
+            "bash -c 'gh pr create --fill'",
+            "bash -O extglob -c 'gh pr create --fill'",
+            "echo `gh pr create --fill`",
+            "echo `gh pr merge 12`",
+            'echo "$(gh pr create --fill)"',
+            'echo "$(gh pr merge 12)"',
+            '/usr/bin/gh -R o/r pr create --title "x"',
+        ):
+            res = run_gate(cmd, self.repo)
+            self.assertEqual(res["decision"], "force_ask", cmd)
+
+        for cmd in ("gh pr create --body-file .env", "gh pr create -F.env"):
+            self.assertEqual(self.decision(cmd), "deny", cmd)
+
+    def test_raw_api_and_curl_pr_create_require_approval(self) -> None:
+        for cmd in (
+            "gh api -X POST repos/o/r/pulls -f title=hi",
+            "gh api repos/o/r/pulls -f title=hi",
+            "gh api graphql -f query='mutation { createPullRequest(input:{}) { pullRequest { id } } }'",
+            "curl -X POST https://api.github.com/repos/o/r/pulls -d '{\"title\":\"x\"}'",
+            "curl -d '{\"title\":\"x\"}' https://api.github.com/repos/o/r/pulls",
+            "curl -X POST --url=https://api.github.com/repos/o/r/pulls -d '{}'",
+            "curl -X POST --url https://api.github.com/repos/o/r/pulls -d '{}'",
+        ):
+            self.assertEqual(self.decision(cmd), "force_ask", cmd)
+
+        for cmd in (
+            "gh api repos/o/r/pulls",
+            "gh api -X GET repos/o/r/pulls",
+            "gh api -X PATCH repos/o/r/pulls/12 -F body=@/tmp/body.md",
+            "curl -sS https://api.github.com/repos/o/r/pulls?state=all",
+        ):
+            self.assertEqual(self.decision(cmd), "allow", cmd)
+
+    def test_merge_requires_release_category_label_when_release_yml_exists(self) -> None:
+        gh_dir = self.repo / ".github"
+        gh_dir.mkdir()
+        (gh_dir / "release.yml").write_text(
+            "changelog:\n"
+            "  exclude:\n"
+            "    labels:\n"
+            "      - ignore-for-release\n"
+            "  categories:\n"
+            "    - title: Features\n"
+            "      labels:\n"
+            "        - enhancement\n"
+            "    - title: Bug Fixes\n"
+            "      labels:\n"
+            "        - bug\n"
+            "    - title: Documentation\n"
+            "      labels:\n"
+            "        - documentation\n"
+            "    - title: Dependencies\n"
+            "      labels:\n"
+            "        - dependencies\n"
+            "    - title: Other Changes\n"
+            "      labels:\n"
+            '        - "*"\n'
+        )
+        (self.repo / "index.html").write_text("<h1>Hi</h1>\n")
+        git(self.repo, "add", ".github/release.yml", "index.html")
+        git(self.repo, "commit", "-qm", "add release notes config and ui")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
+        self.receipt()
+
+        img_body = "![UI](https://github.com/o/r/blob/abc1234/pr-12/home.png?raw=true)\n"
+        for payload in (
+            json.dumps({"body": img_body, "labels": []}),
+            json.dumps({"body": img_body, "labels": [{"name": "lane-b"}]}),
+        ):
+            res = self._run_with_fake_gh(payload)
+            self.assertEqual(res["decision"], "force_ask", payload)
+            self.assertRegex(res["reason"], r"release\.yml|label")
+
+        call_log = self.repo / "gh_calls.log"
+        for label in ("enhancement", "ignore-for-release"):
+            call_log.write_text("")
+            res = self._run_with_fake_gh(
+                json.dumps({"body": img_body, "labels": [{"name": label}]}),
+                call_log=call_log,
+            )
+            self.assertEqual(res["decision"], "allow", label)
+            self.assertEqual(len(call_log.read_text().splitlines()), 1)
+
+        failed = self._run_with_fake_gh("", exit_code=1)
+        self.assertEqual(failed["decision"], "force_ask")
+
+    def test_wildcard_only_release_yml_allows_any_label(self) -> None:
+        gh_dir = self.repo / ".github"
+        gh_dir.mkdir()
+        (gh_dir / "release.yml").write_text(
+            "changelog:\n"
+            "  categories:\n"
+            "    - title: Changes\n"
+            "      labels:\n"
+            '        - "*"\n'
+        )
+        git(self.repo, "add", ".github/release.yml")
+        git(self.repo, "commit", "-qm", "wildcard release config")
+        self.sha = git(self.repo, "rev-parse", "HEAD")
+        self.merge = f"gh pr merge 12 --squash --auto --match-head-commit {self.sha}"
+        self.receipt()
+        res = self._run_with_fake_gh(json.dumps({"labels": [{"name": "chore"}]}))
+        self.assertEqual(res["decision"], "allow")
 
 
 if __name__ == "__main__":

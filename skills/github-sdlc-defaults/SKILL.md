@@ -37,7 +37,7 @@ Cut a release with `git tag v0.1.0 && git push origin v0.1.0`.
 
 ## 3. Release Notes Categories (`.github/release.yml`)
 
-Copy `references/release-notes.yml` to `.github/release.yml` (same name as the workflow, different directory). It groups generated notes by the PR labels `enhancement`, `bug`, `documentation`, and `dependencies`, drops PRs labelled `ignore-for-release`, and puts everything else under "Other Changes". Adjust the labels to match `gh label list`.
+Copy `references/release-notes.yml` to `.github/release.yml` (same name as the workflow, different directory). It groups generated notes by the PR labels `enhancement`, `bug`, `documentation`, and `dependencies`, drops PRs labelled `ignore-for-release`, and puts everything else under "Other Changes". Adjust the labels to match `gh label list`. `autonomous-ship` and `pr-evidence` pass the matching `--label` on `gh pr create`, and `scripts/merge-gate.py` checks for it on `gh pr merge` when `.github/release.yml` exists.
 
 ## 4. README Status Badges
 

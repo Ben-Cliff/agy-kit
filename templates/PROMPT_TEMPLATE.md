@@ -12,7 +12,7 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
 <One-sentence description of the bug fix or bounded feature.>
 - **Scope boundary (do NOT touch):** <files/subsystems out of scope>
 - **Shipping lane:** <Lane B: open PR for my review | Lane A: you may auto-merge if every autonomous-ship Lane A condition holds>
-- **Tracking issue (optional):** <#N or URL — if on a GitHub Project, sync Status via `github-projects`; `lane-b` label forces Lane B>
+- **Tracking issue:** <#N or URL — if none exists, create one via `github-projects` Playbook 5 and move it to `In Progress` before branching; `lane-b` label forces Lane B>
 
 ## 2. Context
 - **Entry points & tests:** @path/to/file.ts @path/to/file.test.ts

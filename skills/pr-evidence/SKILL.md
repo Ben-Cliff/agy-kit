@@ -88,10 +88,10 @@ Closes #<n>
 - `ponytail-review`: `Ship` · Lane B (human review)
 ```
 
-For non-UI or mixed PRs, title the middle section `## Evidence` and place markdown tables, sanitized JSON blocks, CLI outputs, or screenshots under the numbered `### 1. ...` headings. Use `Closes <owner>/<repo>#<n>` for cross-repo issues, or omit the line when untracked.
+For non-UI or mixed PRs, title the middle section `## Evidence` and place markdown tables, sanitized JSON blocks, CLI outputs, or screenshots under the numbered `### 1. ...` headings. Every PR requires `Closes #<n>` (or `Closes <owner>/<repo>#<n>`); if no issue exists, create one via `github-projects` Playbook 5 first. Consolidated PRs must carry forward every `Closes #<n>` line from superseded PRs.
 
 ## 5. Apply to the PR
 
-- **New PR:** Write the body to a temp file and pass `--body-file` to `gh pr create` (for UI PRs, create first to obtain `<n>`, push `pr-<n>/` to `pr-assets`, then run `gh pr edit <n> --body-file <file>`).
+- **New PR:** Write the body to a temp file and pass `--body-file <file> --label <enhancement|bug|documentation|dependencies>` (matching `.github/release.yml`) to `gh pr create` (for UI PRs, create first to obtain `<n>`, push `pr-<n>/` to `pr-assets`, then run `gh pr edit <n> --body-file <file>`).
 - **Existing PR (`/pr-evidence`):** Read the current body (`gh pr view <n> --json body --jq .body`), preserve existing issue links and reviewer context, add or refresh the evidence section, and update via `gh pr edit <n> --body-file <file>`.
 - **GraphQL 403 fallback:** Update via REST with `gh api -X PATCH repos/<owner>/<repo>/pulls/<n> -F body=@<file>`.

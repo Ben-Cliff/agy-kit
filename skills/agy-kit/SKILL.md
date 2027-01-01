@@ -16,7 +16,7 @@ Inspect the current workspace and conversation state, pick **only** the skills t
 Check quickly without making speculative edits:
 - **Repo setup:** Does `AGENTS.md` or `.agents/skills/verify-<app>/` exist? Is `scripts/check.sh` present?
 - **Git state:** `git status --short` and `git branch --show-current` (are we on `main`/`master` or a feature branch? Are there uncommitted changes or a diff against `origin/main`?).
-- **Board state (if applicable):** Does this branch or task track a GitHub issue on a Project board (`github-projects`, defaulting to `Personal Engineering` #2 unless overridden via Playbook 6), and does its `Status` match the current gate?
+- **Issue & board state:** Every PR requires a linked GitHub issue (`Closes #<n>` or `Closes <owner>/<repo>#<n>`). If none exists, create a board-ready issue via `github-projects` Playbook 5 and move it to `In Progress` when cutting the branch (defaulting to `Personal Engineering` #2 unless overridden via Playbook 6; repo-only `gh issue create` only when no Project v2 board/PAT is configured).
 - **Task stage:** Scoping/designing, actively coding, finished coding/verifying, pre-PR review, or ready to ship.
 
 ## 2. Select & Run Applicable Skills
@@ -25,7 +25,7 @@ Activate only what matches the current stage (do not load or run unrelated skill
 
 | Stage / Signal | Applicable Skill / Action |
 | :--- | :--- |
-| **Picking board work, scoping issues, or syncing status** | Load `github-projects` (`To Do` at Scope, `In Progress` when cutting a branch to build, `In Review (PR)` on Lane B PR, `Done` after merge). |
+| **Starting work, scoping issues, or syncing status** | Load `github-projects` (create via Playbook 5 if missing; `To Do` at Scope, `In Progress` on branch cut, `In Review (PR)` on Lane B PR, `Done` after merge). |
 | **New repo or missing verification** (no `.agents/skills/verify-<app>/` for an app) | Run `create-verification-skill` (or `maintain-verification-skill` for periodic upkeep). |
 | **Adopting GitHub SDLC defaults** (release workflow, README badges, branch protection, PR template) | Load `github-sdlc-defaults` to set up `.github/workflows/release.yml`, README status badges, and repo baseline controls. |
 | **Big, ambiguous, or multi-file design** | Recommend `/grill-me` → `/plan` before coding. |
@@ -35,7 +35,7 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | **Designing/auditing staging or diff crosses a cloud stand-in boundary** (`Dockerfile`, auth/IAP, cloud DB, secrets/IAM, jobs, callbacks, `infra/`, `deploy.yml`) | Load `staging-environment` to design/audit isolation or dispatch and smoke-check the feature branch on staging before merge. |
 | **Ready for code review** (diff complete, checks passing) | Run `ponytail-review` on the whole diff in a fresh subagent. Add `thermo-nuclear-code-quality-review` only for refactors, new abstractions, or if requested. |
 | **Adding or refreshing PR visual/data evidence** | Run `pr-evidence` (`/pr-evidence`) to attach `pr-assets` screenshots, data tables, or JSON/CLI examples to the PR body. |
-| **Ready to open or merge a PR** | Run `autonomous-ship` (includes `pr-evidence` by default; Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
+| **Ready to open or merge a PR** | Run `autonomous-ship` (requires `Closes #<n>`, `--label`, and `pr-evidence`; Lane B human-reviewed PR by default; Lane A only if explicitly authorized and within `scripts/merge-gate.py` limits). |
 
 ## 3. Execution-Mode & `swarm` Decision Gate
 

@@ -58,6 +58,32 @@ class SkillFrontmatterTest(unittest.TestCase):
         self.assertIn("staging-environment", rules_text)
         self.assertIn("stand-in boundary", rules_text)
 
+    def test_issue_tracking_and_pr_labels_wired_without_escape_hatches(self) -> None:
+        rules_text = (ROOT / "rules" / "AGENTS.md").read_text(encoding="utf-8")
+        for needle in ("github-projects", "Closes #<n>", "--label"):
+            self.assertIn(needle, rules_text)
+
+        forbidden = {
+            ROOT / "README.md": ["Board sync (optional)"],
+            SKILLS / "agy-kit" / "SKILL.md": ["Board state (if applicable)"],
+            SKILLS / "autonomous-ship" / "SKILL.md": [
+                "when finishing a tracked issue",
+                "if tracked on a GitHub Project",
+            ],
+            SKILLS / "pr-evidence" / "SKILL.md": ["omit the line when untracked"],
+            ROOT / "templates" / "PROMPT_TEMPLATE.md": ["Tracking issue (optional)"],
+        }
+        for path, phrases in forbidden.items():
+            text = path.read_text(encoding="utf-8")
+            for phrase in phrases:
+                with self.subTest(file=str(path.relative_to(ROOT)), phrase=phrase):
+                    self.assertNotIn(phrase, text)
+
+        for skill_name in ("autonomous-ship", "pr-evidence"):
+            text = (SKILLS / skill_name / "SKILL.md").read_text(encoding="utf-8")
+            self.assertIn("--label", text, skill_name)
+            self.assertRegex(text, r"(?i)consolidated\s+PR.*Closes\s+#<n>", skill_name)
+
     def test_inline_python_c_snippets_compile(self) -> None:
         for md_path in sorted(SKILLS.rglob("*.md")):
             for idx, snippet in enumerate(INLINE_PY_RE.findall(md_path.read_text(encoding="utf-8"))):
