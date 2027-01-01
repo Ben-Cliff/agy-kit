@@ -1,6 +1,8 @@
 # README Status Badges
 
-Place directly under the top `# <repo>` heading in `README.md`. Replace `<OWNER>/<REPO>` and keep only the workflow badges that exist in `.github/workflows/`. `?branch=main` keeps failing PR runs from turning the CI and Deploy badges red. The Release badge has no branch filter because it runs on tags.
+Place directly under the top `# <repo>` heading in `README.md`. Replace `<OWNER>/<REPO>` and keep only the workflow badges that exist in `.github/workflows/`. `?branch=main` keeps failing PR runs from turning the CI and Deploy badges red.
+
+Include the `Latest Release` Shields.io badge on **public repositories only**; omit it on **private repositories** because unauthenticated `img.shields.io` cannot read private GitHub releases and permanently renders a red error badge.
 
 ```markdown
 [![CI](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/<OWNER>/<REPO>/actions/workflows/ci.yml)
