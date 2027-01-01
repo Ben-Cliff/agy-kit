@@ -27,6 +27,7 @@ Activate only what matches the current stage (do not load or run unrelated skill
 | :--- | :--- |
 | **Picking board work, scoping issues, or syncing status** | Load `github-projects` (`To Do` at Scope, `In Progress` when cutting a branch to build, `In Review (PR)` on Lane B PR, `Done` after merge). |
 | **New repo or missing verification** (no `.agents/skills/verify-<app>/` for an app) | Run `create-verification-skill` (or `maintain-verification-skill` for periodic upkeep). |
+| **Adopting GitHub SDLC defaults** (release workflow, README badges, branch protection, PR template) | Load `github-sdlc-defaults` to set up `.github/workflows/release.yml`, README status badges, and repo baseline controls. |
 | **Big, ambiguous, or multi-file design** | Recommend `/grill-me` → `/plan` before coding. |
 | **Starting a new project or picking a stack** | Load `choose-language` to pick TypeScript, Go, Rust, or Python, then load its `*-design` skill. |
 | **Writing or reviewing code** | Load `ponytail` plus the repo's language skill (`typescript-design`, `go-design`, `rust-design`, or `python-design`). |

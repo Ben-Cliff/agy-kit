@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*"
+  # Retry a tag whose release failed or was deleted: gh workflow run release.yml --ref v1.2.3
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # Reuse the repo's CI as the release gate so the two never drift.
+    # ci.yml must declare `on: workflow_call` and request no more than `contents: read`.
+    # No ci.yml? Replace `uses:` and `secrets:` with an inline job:
+    #   runs-on: ubuntu-latest
+    #   steps:
+    #     - uses: actions/checkout@v4
+    #     - run: <TEST_COMMAND>
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  release:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists."
+            exit 0
+          fi
+          flags=()
+          [[ "$TAG_NAME" == *-* ]] && flags+=(--prerelease)
+          gh release create "$TAG_NAME" --title "$TAG_NAME" --generate-notes --verify-tag "${flags[@]}"
