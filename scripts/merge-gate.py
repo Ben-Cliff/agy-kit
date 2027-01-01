@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shlex
 import stat
@@ -35,17 +36,22 @@ RAW_PR_CREATE_CURL_URL_RE = re.compile(
     r"^(?:https?://)?[^/\s'\"]+/repos/[^/\s'\"]+/[^/\s'\"]+/pulls/?(?:[?#]|$)",
     re.IGNORECASE,
 )
+GH_API_MERGE_RE = re.compile(r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge")
 PR_CREATE_VALUE_FLAGS = {
     "--title", "-t", "--base", "-B", "--head", "-H", "--assignee", "-a",
     "--label", "-l", "--milestone", "-m", "--project", "-p", "--reviewer", "-r",
-    "--template", "-T", "--recover", "--body", "-b", "--body-file", "-F",
+    "--template", "-T", "--recover", "--attach", "--body", "-b", "--body-file", "-F",
+    "--repo", "-R",
+}
+PR_MERGE_VALUE_FLAGS = {
+    "--match-head-commit", "--author-email", "--body", "-b", "--body-file", "-F",
+    "--subject", "-t", "--repo", "-R",
 }
 GH_API_VALUE_FLAGS = {
     "-H", "--header", "-q", "--jq", "-t", "--template", "--cache",
     "--hostname", "-p", "--preview", "-f", "--raw-field", "-F", "--field",
     "--input", "-X", "--method",
 }
-GH_API_BODY_FLAGS = {"-f", "--raw-field", "-F", "--field", "--input"}
 CURL_VALUE_FLAGS = {
     "-H", "--header", "-u", "--user", "-A", "--user-agent", "-e", "--referer",
     "-b", "--cookie", "-c", "--cookie-jar", "-o", "--output", "-D", "--dump-header",
@@ -97,8 +103,20 @@ SHELL_READ_CMDS = {
     "base64", "cp", "dd", "mv", "tee", "strings", "xxd", "od",
     "python", "python3", "node", "ruby", "perl", "jq", "yq", "curl", "wget",
 }
-SHELL_WRAPPERS = {"env", "command", "sudo", "nice", "nohup", "time", "xargs", "sh", "bash", "zsh", "dash"}
-WRAPPER_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-g", "-p", "-n", "--adjustment", "-I", "-L", "-P"}
+SHELL_WRAPPERS = {
+    "env", "command", "builtin", "sudo", "nice", "nohup", "time", "xargs",
+    "sh", "bash", "zsh", "dash", "eval",
+}
+WRAPPER_VALUE_FLAGS: dict[str, set[str]] = {
+    "env": {"-u", "--unset", "-C", "--chdir"},
+    "sudo": {"-u", "--user", "-g", "--group", "-p", "--prompt", "-C", "--close-from", "-D", "--chdir", "-h", "--host"},
+    "nice": {"-n", "--adjustment"},
+    "xargs": {"-I", "-L", "-P", "-n", "-s", "-a", "--arg-file", "-d", "--delimiter", "-E"},
+    "sh": {"-o", "-O", "--rcfile", "--init-file"},
+    "bash": {"-o", "-O", "--rcfile", "--init-file"},
+    "zsh": {"-o"},
+    "dash": {"-o"},
+}
 RECEIPT = Path(".git") / "agy-verify-receipt.json"
 
 
@@ -148,31 +166,34 @@ def git_subcommand(tokens: list[str], cwd: str) -> tuple[str, list[str], str] | 
     return (rest[0], rest[1:], cwd) if rest else None
 
 
-def gh_subcommand(tokens: list[str]) -> list[str]:
-    """Return `gh` subcommand + args after stripping binary path and global flags."""
-    idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
-    if idx is None:
-        return []
-    rest = tokens[idx + 1 :]
-    while rest and rest[0].startswith("-"):
-        opt = rest.pop(0)
-        if opt in ("-R", "--repo") and rest:
-            rest.pop(0)
-    return rest
-
-
-def gh_repo_flags(tokens: list[str]) -> list[str]:
-    """Extract `-R <repo>` or `--repo=<repo>` from a `gh` command."""
-    idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) == "gh"), None)
-    if idx is None:
-        return []
-    rest = tokens[idx + 1 :]
-    for i, opt in enumerate(rest):
-        if opt in ("-R", "--repo") and i + 1 < len(rest):
-            return ["-R", rest[i + 1]]
-        if opt.startswith("--repo="):
-            return [opt]
-    return []
+def gh_split_subcmd(
+    tokens: list[str], value_flags: set[str], count: int
+) -> tuple[tuple[str, ...], list[str]]:
+    """Locate the first `count` positional words under `value_flags`, keeping all flags."""
+    short_vals = {f[1:] for f in value_flags if len(f) == 2 and f.startswith("-")}
+    pos_indices: list[int] = []
+    i = 0
+    while i < len(tokens) and len(pos_indices) < count:
+        tok = tokens[i]
+        if tok == "--":
+            break
+        if tok.startswith("--"):
+            i += 2 if ("=" not in tok and tok in value_flags and i + 1 < len(tokens)) else 1
+            continue
+        if tok.startswith("-") and len(tok) > 1:
+            consumed_next = False
+            for idx, ch in enumerate(tok[1:], start=1):
+                if ch in short_vals:
+                    if idx == len(tok) - 1 and i + 1 < len(tokens):
+                        consumed_next = True
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        pos_indices.append(i)
+        i += 1
+    subcmd = tuple(tokens[j] for j in pos_indices)
+    skip = set(pos_indices)
+    return subcmd, [t for idx, t in enumerate(tokens) if idx not in skip]
 
 
 def push_block_reason(args: list[str], cwd: str) -> str | None:
@@ -263,28 +284,62 @@ def branch_diff(root: str) -> tuple[int, int, list[str], list[str]] | None:
     return len(files), lines, sensitive, ui_files
 
 
-def match_head_commit(args: list[str]) -> str | None:
-    for i, arg in enumerate(args):
-        if arg == "--match-head-commit" and i + 1 < len(args):
-            return args[i + 1]
-        if arg.startswith("--match-head-commit="):
-            return arg.split("=", 1)[1]
-    return None
-
-
-def pr_ref_from_merge_args(args: list[str]) -> str | None:
-    value_flags = {"--match-head-commit", "--author-email", "--body", "-b", "--body-file", "-F", "--subject", "-t", "--repo", "-R"}
+def iter_pflags(args: list[str], value_flags: set[str]) -> list[tuple[str | None, str]]:
+    """Parse pflag/cobra args into (flag_or_None, value) pairs."""
+    short_vals = {f[1:] for f in value_flags if len(f) == 2 and f.startswith("-")}
+    out: list[tuple[str | None, str]] = []
+    end_flags = False
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg in value_flags:
-            i += 2
-            continue
-        if arg.startswith("-"):
+        if not end_flags and arg == "--":
+            end_flags = True
             i += 1
             continue
-        return arg
-    return None
+        if not end_flags and arg.startswith("--"):
+            if "=" in arg:
+                k, v = arg.split("=", 1)
+                out.append((k, v))
+                i += 1
+            elif arg in value_flags and i + 1 < len(args):
+                out.append((arg, args[i + 1]))
+                i += 2
+            else:
+                out.append((arg, ""))
+                i += 1
+            continue
+        if not end_flags and arg.startswith("-") and len(arg) > 1:
+            consumed_next = False
+            for idx, ch in enumerate(arg[1:], start=1):
+                if ch in short_vals:
+                    rest = arg[idx + 1 :]
+                    if rest.startswith("="):
+                        val = rest[1:]
+                    elif rest:
+                        val = rest
+                    elif i + 1 < len(args):
+                        val, consumed_next = args[i + 1], True
+                    else:
+                        val = ""
+                    out.append((f"-{ch}", val))
+                    break
+                out.append((f"-{ch}", ""))
+            i += 2 if consumed_next else 1
+            continue
+        out.append((None, arg))
+        i += 1
+    return out
+
+
+def match_head_commit(args: list[str]) -> str | None:
+    return next(
+        (val or None for flag, val in iter_pflags(args, PR_MERGE_VALUE_FLAGS) if flag == "--match-head-commit"),
+        None,
+    )
+
+
+def pr_ref_from_merge_args(args: list[str]) -> str | None:
+    return next((val for flag, val in iter_pflags(args, PR_MERGE_VALUE_FLAGS) if flag is None), None)
 
 
 def has_ui_evidence(body: str) -> bool:
@@ -366,7 +421,7 @@ def pr_metadata_problems(
     return problems
 
 
-def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = None) -> tuple[str, str]:
+def merge_decision(args: list[str], cwd: str) -> tuple[str, str]:
     root = git(cwd, "rev-parse", "--show-toplevel")
     if not root:
         return "force_ask", "Not in a git repo; cannot verify Lane A receipt."
@@ -397,10 +452,14 @@ def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = Non
             problems.append(f"sensitive paths touched: {', '.join(sensitive[:5])}")
         need_labels = release_yml_needs_labels(Path(root) / ".github" / "release.yml")
         if (ui_files or need_labels) and not problems:
+            repo: str | None = None
+            for flag, val in iter_pflags(args, PR_MERGE_VALUE_FLAGS):
+                if flag in ("-R", "--repo") and val:
+                    repo = val
             problems.extend(
                 pr_metadata_problems(
                     pr_ref_from_merge_args(args),
-                    repo_flags or [],
+                    ["-R", repo] if repo else [],
                     root,
                     ui_files=ui_files,
                     check_labels=need_labels,
@@ -411,6 +470,29 @@ def merge_decision(args: list[str], cwd: str, repo_flags: list[str] | None = Non
     return "allow", "Lane A receipt, head pin, and diff bounds verified."
 
 
+def skip_wrapper_flags(name: str, tokens: list[str], i: int) -> int:
+    val_flags = WRAPPER_VALUE_FLAGS.get(name, set())
+    short_vals = {f[1:] for f in val_flags if len(f) == 2 and f.startswith("-")}
+    while i < len(tokens) and tokens[i].startswith("-"):
+        tok = tokens[i]
+        if tok == "--":
+            return i + 1
+        if tok.startswith("--"):
+            i += 2 if ("=" not in tok and tok in val_flags and i + 1 < len(tokens)) else 1
+            continue
+        if len(tok) > 1:
+            consumed_next = False
+            for idx, ch in enumerate(tok[1:], start=1):
+                if ch in short_vals:
+                    if idx == len(tok) - 1 and i + 1 < len(tokens):
+                        consumed_next = True
+                    break
+            i += 2 if consumed_next else 1
+            continue
+        break
+    return i
+
+
 def unwrapped_cmd(tokens: list[str]) -> tuple[str, list[str]]:
     i = 0
     while i < len(tokens):
@@ -419,9 +501,7 @@ def unwrapped_cmd(tokens: list[str]) -> tuple[str, list[str]]:
             continue
         name = os.path.basename(tokens[i])
         if name in SHELL_WRAPPERS:
-            i += 1
-            while i < len(tokens) and tokens[i].startswith("-"):
-                i += 2 if tokens[i] in WRAPPER_VALUE_FLAGS else 1
+            i = skip_wrapper_flags(name, tokens, i + 1)
             continue
         return name, tokens[i + 1 :]
     return "", []
@@ -434,6 +514,11 @@ def shell_script_arg(tokens: list[str]) -> str | None:
             i += 1
             continue
         name = os.path.basename(tokens[i])
+        if name == "eval":
+            rest = tokens[i + 1 :]
+            if rest[:1] == ["--"]:
+                rest = rest[1:]
+            return " ".join(rest).strip() or None
         if name in SHELL_INTERPRETERS:
             j, has_c = i + 1, False
             while j < len(tokens) and tokens[j][:1] in ("-", "+"):
@@ -453,12 +538,86 @@ def shell_script_arg(tokens: list[str]) -> str | None:
                 j += 1
             return tokens[j] if has_c and j < len(tokens) else None
         if name in SHELL_WRAPPERS:
-            i += 1
-            while i < len(tokens) and tokens[i].startswith("-"):
-                i += 2 if tokens[i] in WRAPPER_VALUE_FLAGS else 1
+            i = skip_wrapper_flags(name, tokens, i + 1)
             continue
         return None
     return None
+
+
+def strip_shell_comments(cmd: str) -> str:
+    """Collapse non-single-quoted `\\<newline>` continuations and strip unquoted `#` comments."""
+    out: list[str] = []
+    i, n, word_boundary = 0, len(cmd), True
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\":
+            if cmd[i + 1 : i + 2] == "\n":
+                i += 2
+                continue
+            out.append(cmd[i : i + 2])
+            word_boundary = False
+            i += 2
+            continue
+        if ch == "'":
+            end = cmd.find("'", i + 1)
+            j = n if end < 0 else end + 1
+            out.append(cmd[i:j])
+            word_boundary = False
+            i = j
+            continue
+        if ch in ('"', "`"):
+            quote = ch
+            out.append(quote)
+            j = i + 1
+            while j < n and cmd[j] != quote:
+                if cmd[j] == "\\":
+                    if cmd[j + 1 : j + 2] != "\n":
+                        out.append(cmd[j : j + 2])
+                    j += 2
+                else:
+                    out.append(cmd[j])
+                    j += 1
+            if j < n:
+                out.append(quote)
+                j += 1
+            word_boundary = False
+            i = j
+            continue
+        if ch == "#" and word_boundary:
+            end = cmd.find("\n", i + 1)
+            i = n if end < 0 else end
+            continue
+        out.append(ch)
+        word_boundary = ch in " \t\r\n;&|()<>"
+        i += 1
+    return "".join(out)
+
+
+def unescape_double_quotes_for_shlex(cmd: str) -> str:
+    """Normalize POSIX `\\`` and `\\$` inside double quotes for `shlex`."""
+    out: list[str] = []
+    i, n, in_double = 0, len(cmd), False
+    while i < n:
+        ch = cmd[i]
+        if ch == "'" and not in_double:
+            end = cmd.find("'", i + 1)
+            j = n if end < 0 else end + 1
+            out.append(cmd[i:j])
+            i = j
+            continue
+        if ch == "\\":
+            nxt = cmd[i + 1 : i + 2]
+            if in_double and nxt in ("`", "$"):
+                out.append(nxt)
+            else:
+                out.append(cmd[i : i + 2])
+            i += 2
+            continue
+        if ch == '"':
+            in_double = not in_double
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def substitutions(cmd: str) -> list[str]:
@@ -484,21 +643,36 @@ def substitutions(cmd: str) -> list[str]:
             i = j + 1
             continue
         elif cmd.startswith("$(", i):
-            depth, j = 1, i + 2
+            depth, j, wb = 1, i + 2, True
             while j < n and depth:
-                if cmd[j] == "\\":
-                    j += 1
-                elif cmd[j] == "'":
+                c = cmd[j]
+                if c == "\\":
+                    if cmd[j + 1 : j + 2] != "\n":
+                        wb = False
+                    j += 2
+                    continue
+                if c == "'":
                     end = cmd.find("'", j + 1)
-                    j = n - 1 if end < 0 else end
-                elif cmd[j] == '"':
+                    j = n if end < 0 else end + 1
+                    wb = False
+                    continue
+                if c in ('"', "`"):
+                    q = c
                     j += 1
-                    while j < n and cmd[j] != '"':
+                    while j < n and cmd[j] != q:
                         j += 2 if cmd[j] == "\\" else 1
-                elif cmd[j] == "(":
+                    j = min(n, j + 1)
+                    wb = False
+                    continue
+                if c == "#" and wb:
+                    end = cmd.find("\n", j + 1)
+                    j = n if end < 0 else end
+                    continue
+                if c == "(":
                     depth += 1
-                elif cmd[j] == ")":
+                elif c == ")":
                     depth -= 1
+                wb = c in " \t\r\n;&|()<>"
                 j += 1
             out.append(cmd[i + 2 : j - 1 if depth == 0 else j])
             i = j
@@ -508,22 +682,23 @@ def substitutions(cmd: str) -> list[str]:
 
 
 def command_segments(cmd: str, _depth: int = 0) -> list[list[str]]:
-    """Split a shell command preserving quotes and unwrapping `sh -c` scripts and substitutions."""
+    """Split a shell command preserving quotes and unwrapping `sh -c`/`eval` scripts and substitutions."""
     if _depth > 4:
         return []
+    clean = strip_shell_comments(cmd)
+    subs = substitutions(clean)
     try:
-        lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()\n")
+        lex = shlex.shlex(unescape_double_quotes_for_shlex(clean), posix=True, punctuation_chars=";&|()\n")
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
         lex.commenters = ""
         tokens = list(lex)
     except ValueError:
-        return segments(cmd)
+        return segments(clean)
     out: list[list[str]] = []
     cur: list[str] = []
-    seps = {";", "&&", "||", "|", "&", "\n", "(", ")"}
     for tok in tokens:
-        if tok in seps:
+        if tok and set(tok) <= set(";&|()\n"):
             if cur:
                 out.append(cur)
                 cur = []
@@ -533,73 +708,92 @@ def command_segments(cmd: str, _depth: int = 0) -> list[list[str]]:
         out.append(cur)
     expanded: list[list[str]] = []
     for seg in out:
-        expanded.append(seg)
         script = shell_script_arg(seg)
-        if script:
+        if script and _depth < 4:
             expanded.extend(command_segments(script, _depth + 1))
-    for sub in substitutions(cmd):
+        else:
+            expanded.append(seg)
+    for sub in subs:
         expanded.extend(command_segments(sub, _depth + 1))
     return expanded
+
+
+def candidate_paths(raw_path: str, cwd: str) -> list[Path]:
+    expanded = Path(raw_path).expanduser()
+    primary = expanded if expanded.is_absolute() else Path(cwd) / expanded
+    if raw_path.startswith("~"):
+        literal = Path(cwd) / raw_path
+        return [primary, literal] if literal != primary else [primary]
+    return [primary]
+
+
+def secret_path_reason(raw_path: str, cwd: str) -> str | None:
+    if not raw_path or raw_path == "-":
+        return None
+    if is_secret_path(raw_path):
+        return f"Blocked reading secret file `{raw_path}`."
+    for cand in candidate_paths(raw_path, cwd):
+        if is_secret_path(str(cand)):
+            return f"Blocked reading secret file `{raw_path}`."
+        try:
+            resolved = cand.resolve(strict=False)
+        except (OSError, RuntimeError):
+            continue
+        if is_secret_path(str(resolved)):
+            return f"Blocked reading secret file `{raw_path}`."
+    return None
+
+
+def read_checked_file(
+    raw_path: str, cwd: str, *, reject_truncated: bool = False
+) -> tuple[str | None, str | None]:
+    if not raw_path or raw_path == "-":
+        return None, None
+    deny = secret_path_reason(raw_path, cwd)
+    if deny:
+        return None, deny
+    existing: list[Path] = []
+    for cand in candidate_paths(raw_path, cwd):
+        try:
+            existing.append(cand.resolve(strict=True))
+        except (OSError, RuntimeError):
+            continue
+    if not existing:
+        return None, None
+    parts: list[str] = []
+    for resolved in existing:
+        try:
+            if not stat.S_ISREG(os.stat(resolved).st_mode):
+                return None, None
+            with open(resolved, encoding="utf-8", errors="replace") as fh:
+                data = fh.read(MAX_BODY_FILE_BYTES + 1)
+        except OSError:
+            return None, None
+        if len(data) > MAX_BODY_FILE_BYTES:
+            if reject_truncated:
+                return None, None
+            data = data[:MAX_BODY_FILE_BYTES]
+        parts.append(data)
+    return "\n".join(parts), None
 
 
 def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
     body_texts: list[str] = []
     body_files: list[str] = []
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--":
-            break
-        if arg in ("--help", "-h"):
+    for flag, val in iter_pflags(args, PR_CREATE_VALUE_FLAGS):
+        if flag in ("--help", "-h"):
             return "allow", ""
-        if arg in ("--body", "-b") and i + 1 < len(args):
-            body_texts.append(args[i + 1])
-            i += 2
-            continue
-        if arg.startswith("--body="):
-            body_texts.append(arg.split("=", 1)[1])
-            i += 1
-            continue
-        if arg.startswith("-b") and len(arg) > 2:
-            body_texts.append(arg[2:])
-            i += 1
-            continue
-        if arg in ("--body-file", "-F") and i + 1 < len(args):
-            body_files.append(args[i + 1])
-            i += 2
-            continue
-        if arg.startswith("--body-file="):
-            body_files.append(arg.split("=", 1)[1])
-            i += 1
-            continue
-        if arg.startswith("-F") and len(arg) > 2:
-            body_files.append(arg[2:])
-            i += 1
-            continue
-        if arg in PR_CREATE_VALUE_FLAGS and i + 1 < len(args):
-            i += 2
-            continue
-        i += 1
+        if flag in ("--body", "-b"):
+            body_texts.append(val)
+        elif flag in ("--body-file", "-F"):
+            body_files.append(val)
 
     for bf in body_files:
-        if bf == "-":
-            continue
-        path = Path(bf) if os.path.isabs(bf) else Path(cwd) / bf
-        if is_secret_path(bf) or is_secret_path(str(path)):
-            return "deny", f"Blocked reading secret file `{bf}`."
-        try:
-            resolved = path.resolve(strict=True)
-        except OSError:
-            continue
-        if is_secret_path(str(resolved)):
-            return "deny", f"Blocked reading secret file `{bf}`."
-        try:
-            st = os.stat(resolved)
-            if stat.S_ISREG(st.st_mode):
-                with open(resolved, encoding="utf-8", errors="replace") as fh:
-                    body_texts.append(fh.read(MAX_BODY_FILE_BYTES))
-        except OSError:
-            continue
+        content, deny = read_checked_file(bf, cwd)
+        if deny:
+            return "deny", deny
+        if content is not None:
+            body_texts.append(content)
 
     if any(ISSUE_CLOSE_RE.search(text) for text in body_texts):
         return "allow", ""
@@ -609,108 +803,87 @@ def pr_create_decision(args: list[str], cwd: str) -> tuple[str, str]:
     )
 
 
-def gh_api_creates_pr(args: list[str]) -> bool:
-    if any("createPullRequest" in arg for arg in args):
-        return True
+def norm_api_path(arg: str) -> str:
+    path = re.sub(r"^https?://[^/\s'\"]+", "", arg.strip(), flags=re.IGNORECASE)
+    path = re.split(r"[?#]", path, maxsplit=1)[0]
+    if not path.strip("/"):
+        return ""
+    return posixpath.normpath("/" + path.lstrip("/"))
+
+
+def gh_api_decision(args: list[str], cwd: str) -> tuple[str, str]:
     explicit: str | None = None
-    has_body = False
-    has_pulls_target = False
-    end_flags = False
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if not end_flags and arg == "--":
-            end_flags = True
-            i += 1
-            continue
-        if not end_flags and arg in ("-X", "--method") and i + 1 < len(args):
-            explicit = args[i + 1].upper()
-            i += 2
-            continue
-        if not end_flags and arg.startswith("--method="):
-            explicit = arg.split("=", 1)[1].upper()
-            i += 1
-            continue
-        if not end_flags and arg.startswith("-X") and len(arg) > 2:
-            explicit = arg[2:].upper()
-            i += 1
-            continue
-        if not end_flags and (
-            arg in GH_API_BODY_FLAGS
-            or any(arg.startswith(f + "=") for f in GH_API_BODY_FLAGS if f.startswith("--"))
-            or (len(arg) > 2 and arg[:2] in ("-f", "-F"))
-        ):
+    has_body = has_pulls_target = has_merge_target = is_graphql = False
+    file_refs: list[tuple[str, bool, bool]] = []  # (path, is_graphql_body, is_json_input)
+
+    for flag, val in iter_pflags(args, GH_API_VALUE_FLAGS):
+        if flag in ("--help", "-h"):
+            return "allow", ""
+        if flag in ("--method", "-X"):
+            explicit = val.upper()
+        elif flag in ("--field", "-F"):
             has_body = True
-            i += 2 if arg in GH_API_BODY_FLAGS else 1
-            continue
-        if not end_flags and arg in GH_API_VALUE_FLAGS and i + 1 < len(args):
-            i += 2
-            continue
-        if not end_flags and arg.startswith("-"):
-            i += 1
-            continue
-        if RAW_PR_CREATE_ENDPOINT_RE.search(arg):
-            has_pulls_target = True
-        i += 1
-    return has_pulls_target and (explicit == "POST" or (explicit is None and has_body))
+            key, sep, fval = val.partition("=")
+            if sep and fval.startswith("@"):
+                file_refs.append((fval[1:], key == "query", False))
+        elif flag in ("--raw-field", "-f"):
+            has_body = True
+        elif flag == "--input":
+            has_body = True
+            file_refs.append((val, True, True))
+        elif flag is None:
+            norm = norm_api_path(val)
+            has_pulls_target = has_pulls_target or bool(norm and RAW_PR_CREATE_ENDPOINT_RE.search(norm))
+            has_merge_target = has_merge_target or bool(norm and GH_API_MERGE_RE.search(norm))
+            is_graphql = is_graphql or norm.lower() in ("/graphql", "/api/graphql")
+
+    for ref, _, _ in file_refs:
+        deny = secret_path_reason(ref, cwd)
+        if deny:
+            return "deny", deny
+
+    if has_merge_target or GH_API_MERGE_RE.search(" ".join(args)):
+        return "force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`."
+    if any("createPullRequest" in arg for arg in args):
+        return "force_ask", "Creating a PR via `gh api` bypasses the issue-link gate; use `gh pr create`."
+
+    if is_graphql:
+        for ref, is_gql_body, is_json_input in file_refs:
+            if not is_gql_body:
+                continue
+            content, deny = read_checked_file(ref, cwd, reject_truncated=True)
+            if deny:
+                return "deny", deny
+            if content is None:
+                return "force_ask", f"Cannot verify GraphQL query source `{ref or '-'}` in `gh api`; human approval required."
+            texts = [content]
+            if is_json_input:
+                try:
+                    texts.append(json.dumps(json.loads(content)))
+                except (json.JSONDecodeError, RecursionError, TypeError, ValueError):
+                    pass
+            if any(re.search(r"mergePullRequest|enablePullRequestAutoMerge", t) for t in texts):
+                return "force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`."
+            if any("createPullRequest" in t for t in texts):
+                return "force_ask", "Creating a PR via `gh api` bypasses the issue-link gate; use `gh pr create`."
+
+    if has_pulls_target and (explicit == "POST" or (explicit is None and has_body)):
+        return "force_ask", "Creating a PR via `gh api` bypasses the issue-link gate; use `gh pr create`."
+    return "allow", ""
 
 
 def curl_creates_pr(args: list[str]) -> bool:
     explicit: str | None = None
-    has_data = False
-    has_get = False
-    has_pulls_target = False
-    end_flags = False
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if not end_flags and arg == "--":
-            end_flags = True
-            i += 1
-            continue
-        if not end_flags and arg in ("-X", "--request") and i + 1 < len(args):
-            explicit = args[i + 1].upper()
-            i += 2
-            continue
-        if not end_flags and arg.startswith("--request="):
-            explicit = arg.split("=", 1)[1].upper()
-            i += 1
-            continue
-        if not end_flags and arg.startswith("-X") and len(arg) > 2:
-            explicit = arg[2:].upper()
-            i += 1
-            continue
-        if not end_flags and arg in ("-G", "--get"):
+    has_data = has_get = has_pulls_target = False
+    for flag, val in iter_pflags(args, CURL_VALUE_FLAGS):
+        if flag in ("-X", "--request"):
+            explicit = val.upper()
+        elif flag in ("-G", "--get"):
             has_get = True
-            i += 1
-            continue
-        if not end_flags and arg == "--url" and i + 1 < len(args):
-            if RAW_PR_CREATE_CURL_URL_RE.search(args[i + 1]):
-                has_pulls_target = True
-            i += 2
-            continue
-        if not end_flags and arg.startswith("--url="):
-            if RAW_PR_CREATE_CURL_URL_RE.search(arg.split("=", 1)[1]):
-                has_pulls_target = True
-            i += 1
-            continue
-        if not end_flags and (
-            arg in CURL_DATA_FLAGS
-            or any(arg.startswith(f + "=") for f in CURL_DATA_FLAGS if f.startswith("--"))
-            or (len(arg) > 2 and arg[:2] in ("-d", "-F"))
-        ):
+        elif flag in CURL_DATA_FLAGS:
             has_data = True
-            i += 2 if arg in CURL_DATA_FLAGS else 1
-            continue
-        if not end_flags and arg in CURL_VALUE_FLAGS and i + 1 < len(args):
-            i += 2
-            continue
-        if not end_flags and arg.startswith("-"):
-            i += 1
-            continue
-        if RAW_PR_CREATE_CURL_URL_RE.search(arg):
+        elif flag in ("--url", None) and RAW_PR_CREATE_CURL_URL_RE.search(val):
             has_pulls_target = True
-        i += 1
     return has_pulls_target and (explicit == "POST" or (explicit is None and has_data and not has_get))
 
 
@@ -753,21 +926,21 @@ def check_run_command(args: dict, cwd: str) -> None:
     for tokens in command_segments(cmd):
         cmd_name, cmd_args = unwrapped_cmd(tokens)
         if cmd_name == "gh":
-            gh_tokens = ["gh", *cmd_args]
-            gh_args = gh_subcommand(gh_tokens)
-            if gh_args[:2] == ["pr", "create"]:
-                decision, reason = pr_create_decision(gh_args[2:], effective_cwd)
+            api_sub, api_args = gh_split_subcmd(cmd_args, GH_API_VALUE_FLAGS, 1)
+            if api_sub == ("api",):
+                decision, reason = gh_api_decision(api_args, effective_cwd)
                 if decision != "allow":
                     emit(decision, reason)
-            if gh_args[:2] == ["pr", "merge"]:
-                emit(*merge_decision(gh_args[2:], effective_cwd, gh_repo_flags(gh_tokens)))
-            if gh_args[:1] == ["api"]:
-                if re.search(
-                    r"pulls/\d+/merge|mergePullRequest|enablePullRequestAutoMerge", " ".join(gh_args)
-                ):
-                    emit("force_ask", "Merging via `gh api` bypasses the Lane A gate; use `gh pr merge`.")
-                if gh_api_creates_pr(gh_args[1:]):
-                    emit("force_ask", "Creating a PR via `gh api` bypasses the issue-link gate; use `gh pr create`.")
+            pr_create_sub, pr_create_args = gh_split_subcmd(cmd_args, PR_CREATE_VALUE_FLAGS, 2)
+            if pr_create_sub in (("pr", "create"), ("pr", "new")):
+                decision, reason = pr_create_decision(pr_create_args, effective_cwd)
+                if decision != "allow":
+                    emit(decision, reason)
+            pr_merge_sub, pr_merge_args = gh_split_subcmd(cmd_args, PR_MERGE_VALUE_FLAGS, 2)
+            if pr_merge_sub == ("pr", "merge"):
+                decision, reason = merge_decision(pr_merge_args, effective_cwd)
+                if decision != "allow":
+                    emit(decision, reason)
         elif cmd_name == "curl" and curl_creates_pr(cmd_args):
             emit("force_ask", "Creating a PR via `curl` bypasses the issue-link gate; use `gh pr create`.")
     emit("allow")
