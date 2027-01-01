@@ -83,7 +83,7 @@ jobs:
         run: |
           SVC_JSON="$(gcloud run services describe "${APP_NAME}-staging" \
             --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --format=json --quiet)"
-          read -r READY STAGING_URL < <(python3 -c '
+          PARSED="$(python3 -c '
           import json, sys
           svc = json.load(sys.stdin)
           st = svc["status"]
@@ -97,7 +97,8 @@ jobs:
           url = st.get("url") or st.get("uri")
           assert url, f"missing service url/uri in status: {sorted(st)}"
           print(ready, url)
-          ' <<<"${SVC_JSON}")
+          ' <<<"${SVC_JSON}")"
+          read -r READY STAGING_URL <<<"${PARSED}"
 
           REV_JSON="$(gcloud run revisions describe "${READY}" \
             --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --format=json --quiet)"
@@ -144,11 +145,21 @@ jobs:
 
       - name: Tag promoted digest :prod (protects scale-to-zero image from AR cleanup) & roll out
         run: |
-          IMAGE_BASE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPO}/${APP_NAME}"
-          gcloud artifacts docker tags add \
-            "${{ needs.deploy-staging.outputs.image_uri }}" \
-            "${IMAGE_BASE}:prod" \
-            --project="${GCP_PROJECT_ID}" --quiet
+          IMAGE_URI="${{ needs.deploy-staging.outputs.image_uri }}"
+          DIGEST="${IMAGE_URI##*@}"
+          # Use tags update || create (roles/artifactregistry.writer lacks artifactregistry.tags.delete used by docker tags add).
+          gcloud artifacts tags update prod \
+            --package="${APP_NAME}" \
+            --repository="${AR_REPO}" \
+            --location="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --version="${DIGEST}" --quiet \
+          || gcloud artifacts tags create prod \
+            --package="${APP_NAME}" \
+            --repository="${AR_REPO}" \
+            --location="${GCP_REGION}" \
+            --project="${GCP_PROJECT_ID}" \
+            --version="${DIGEST}" --quiet
           gcloud run services update "${APP_NAME}" \
             --image="${{ needs.deploy-staging.outputs.image_uri }}" \
             --region="${GCP_REGION}" --project="${GCP_PROJECT_ID}" --quiet
