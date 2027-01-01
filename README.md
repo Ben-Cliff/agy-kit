@@ -23,18 +23,18 @@ That loads the skills, the always-on rules (`rules/AGENTS.md`, `rules/response-f
 
 | Gate | What runs | Passes when |
 | :-- | :-- | :-- |
-| 1. Scope | `/grill-me` → `/plan` for big or ambiguous work; [`templates/PROMPT_TEMPLATE.md`](./templates/PROMPT_TEMPLATE.md) for bounded fixes | Objective, scope, and falsifiable acceptance criteria are written down |
+| 1. Scope | `/grill-me` → `/plan` for big or ambiguous work; [`templates/PROMPT_TEMPLATE.md`](./templates/PROMPT_TEMPLATE.md) for bounded fixes; tracked GitHub issue via `github-projects` | Issue exists (`In Progress` before branching), objective, scope, and acceptance criteria are written down |
 | 2. Build | `ponytail` | Smallest complete diff, callers and tests updated |
 | 3. Prove | Fast checks + `verify-<app>` + `verify-this` (browser subagent, screenshots in `walkthrough.md`; plus `staging-environment` smoke proof when crossing cloud stand-in boundaries) | Verdict `VERIFIED` (and staging smoke green when applicable) |
 | 4. Review | `ponytail-review` on the whole diff in a fresh subagent (`thermo-nuclear-code-quality-review` for refactors or on request) | Verdict `Ship`, zero Must-fix |
-| 5. Ship | `autonomous-ship` + `pr-evidence` | Lane B: PR open with visual/data/JSON evidence. Lane A: pinned auto-merge (below) |
+| 5. Ship | `autonomous-ship` + `pr-evidence` | PR has `Closes #<n>`, `--label`, and visual/data/JSON evidence. Lane B: open for review. Lane A: pinned auto-merge (below) |
 
-**Board sync (optional):** Tracked GitHub issues flow through `github-projects` (`To Do` at Scope → `In Progress` during Build & Prove → `In Review (PR)` on Lane B PR → `Done` once merged).
+**Board sync (required):** Tracked GitHub issues flow through `github-projects` (`To Do` at Scope → `In Progress` during Build & Prove → `In Review (PR)` on Lane B PR → `Done` once merged). Fall back to repo-only `gh issue create` only when no Project v2 board/PAT is configured.
 
 **Hard gates & Lane A** ([`hooks.json`](./hooks.json)):
 
 - **Irreversible actions (`deny`):** [`scripts/merge-gate.py`](./scripts/merge-gate.py) blocks pushes to `main`/`master` (`--all`, `--mirror`, explicit refspecs, implicit push on `main`/`master`, `git -C`, `sh -c`), `--no-verify`, destructive working-tree resets (`git reset --hard`, `git clean -f`, `git checkout --`, `git restore`, `git stash drop`/`clear`), and reading/writing secret files (`.env*` except `.env.example`/`.template`/`.sample`, `~/.ssh`, `~/.aws`, `*.pem`/`*.key`).
-- **Sensitive actions (`force_ask`):** forces human approval for editing guardrail/CI files (`hooks.json`, `merge-gate.py`, `stop-check.py`, `scripts/check.sh`, `.github/workflows/`), `git push --force` without `--force-with-lease`, `gh api` merges, and `gh pr merge` without a valid Lane A receipt (`.git/agy-verify-receipt.json` matching `HEAD` and `--match-head-commit`, within diff and sensitive-path limits).
+- **Sensitive actions (`force_ask`):** forces human approval for editing guardrail/CI files (`hooks.json`, `merge-gate.py`, `stop-check.py`, `scripts/check.sh`, `.github/workflows/`), `git push --force` without `--force-with-lease`, `gh pr create` without a `Closes #<n>` reference, raw `gh api`/`curl` PR creation/merge bypasses, and `gh pr merge` without a valid Lane A receipt (`.git/agy-verify-receipt.json` matching `HEAD` and `--match-head-commit`, within diff and sensitive-path limits), `pr-assets` screenshots on UI diffs (unless `screenshots-waived: <reason>` or `no-ui-change`), or a `.github/release.yml` category label.
 - **Deterministic `Stop` check:** if a repo defines `scripts/check.sh` and has uncommitted changes, [`scripts/stop-check.py`](./scripts/stop-check.py) runs it before letting the agent finish (up to 2 automatic fix retries).
 
 Shell-text parsing is best-effort; GitHub branch protection on `main` is what actually stops a bad push.

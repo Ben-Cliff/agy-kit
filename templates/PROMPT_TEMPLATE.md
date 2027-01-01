@@ -12,7 +12,7 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
 <One-sentence description of the bug fix or bounded feature.>
 - **Scope boundary (do NOT touch):** <files/subsystems out of scope>
 - **Shipping lane:** <Lane B: open PR for my review | Lane A: you may auto-merge if every autonomous-ship Lane A condition holds>
-- **Tracking issue (optional):** <#N or URL — if on a GitHub Project, sync Status via `github-projects`; `lane-b` label forces Lane B>
+- **Tracking issue (required):** <#N or URL — if absent, search open issues first, else create via `github-projects` Playbook 5 (repo-only `gh issue create` only without a board/PAT) and move to `In Progress` before branching; `lane-b` label forces Lane B>
 
 ## 2. Context
 - **Entry points & tests:** @path/to/file.ts @path/to/file.test.ts
@@ -26,6 +26,6 @@ Use this structure for high-confidence, single-pass execution in Antigravity (lo
   2. **Treatment:** <exact user-visible passing state + zero console/network errors>
   3. **Checks:** `bash scripts/check.sh` (or `<typecheck && lint && test>`) exits 0.
   4. **Staging (when crossing cloud/container/auth/DB stand-in boundaries):** dispatch branch to staging via `staging-environment` and include digest + smoke result in PR evidence.
-- Include concrete PR evidence via `pr-evidence` (screenshots via `/browser` for UI changes, or data tables / JSON / CLI examples for non-UI changes) and embed UI proof in `walkthrough.md`.
+- Include `Closes #<n>`, a `.github/release.yml` `--label`, and concrete PR evidence via `pr-evidence` (screenshots via `/browser` for UI changes, or data tables / JSON / CLI examples for non-UI changes) and embed UI proof in `walkthrough.md`.
 - Finish with `autonomous-ship`.
 ```
